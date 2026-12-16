@@ -44,11 +44,6 @@
       "signingIdentity": "-",
       "entitlements": "entitlements.plist",
       "exceptionDomain": "localhost"
-    },
-    "windows": {
-      "certificateThumbprint": "",
-      "digestAlgorithm": "sha256",
-      "timestampUrl": ""
     }
   },
   "plugins": {
