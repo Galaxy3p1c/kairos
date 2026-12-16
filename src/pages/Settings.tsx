@@ -1,0 +1,508 @@
+import { useEffect, useState } from 'react'
+import { cn } from '@/utils/helpers'
+import {
+  Layout, Palette, Key, Server, Keyboard, Bell, Trash2,
+  Moon, Sun, Monitor, Check, ChevronRight, Download, Upload,
+  Brain, Zap, Globe, Settings, RefreshCw, Edit2, CheckCircle, X, Wrench,
+} from 'lucide-react'
+import { Button, Input, Select, Modal } from '@/components/ui'
+import { useAppStore } from '@/stores/appStore'
+import { useProviders } from '@/hooks'
+import { useSettings } from '@/hooks'
+import { ToolsSettings } from './settings/ToolsSettings'
+import { ProfileSettings } from './settings/ProfileSettings'
+import { UserRound } from 'lucide-react'
+import { useToast } from '@/components/ui/Toast'
+import { PROVIDER_CONFIGS, type ProviderType } from '@/types'
+
+const tabs = [
+  { id: 'profile', label: 'Perfil', icon: UserRound },
+  { id: 'general', label: 'General', icon: Layout },
+  { id: 'appearance', label: 'Apariencia', icon: Palette },
+  { id: 'providers', label: 'Proveedores', icon: Key },
+  { id: 'tools', label: 'Herramientas', icon: Wrench },
+  { id: 'shortcuts', label: 'Atajos', icon: Keyboard },
+  { id: 'advanced', label: 'Avanzado', icon: Trash2 },
+]
+
+export function SettingsPage() {
+  const { setCurrentView, settingsTab } = useAppStore()
+  const { settings, updateSettings } = useSettings()
+  const { providers, addProvider, updateProvider, deleteProvider, testConnection, fetchModels } = useProviders()
+  const { success, error } = useToast()
+
+  const [activeTab, setActiveTab] = useState(settingsTab)
+  useEffect(() => setActiveTab(settingsTab), [settingsTab])
+  const [showAddProvider, setShowAddProvider] = useState(false)
+  const [editingProvider, setEditingProvider] = useState<string | null>(null)
+  const [newProviderForm, setNewProviderForm] = useState({
+    type: 'anthropic' as ProviderType,
+    name: '',
+    apiKey: '',
+    baseUrl: '',
+  })
+  const handleSaveProvider = async () => {
+    if (!newProviderForm.name.trim()) {
+      error('Nombre requerido')
+      return
+    }
+    if (PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey && !newProviderForm.apiKey.trim()) {
+      error('API Key requerida')
+      return
+    }
+
+    try {
+      const provider = await addProvider({
+        name: newProviderForm.name,
+        type: newProviderForm.type,
+        apiKey: newProviderForm.apiKey || undefined,
+        baseUrl: newProviderForm.baseUrl || undefined,
+      })
+      success('Proveedor agregado', newProviderForm.name)
+      setShowAddProvider(false)
+      setNewProviderForm({ type: 'anthropic', name: '', apiKey: '', baseUrl: '' })
+    } catch (err) {
+      error('Error', err instanceof Error ? err.message : 'No se pudo agregar')
+    }
+  }
+
+  const handleDeleteProvider = async (id: string) => {
+    try {
+      await deleteProvider(id)
+      success('Eliminado', 'Proveedor eliminado')
+    } catch (err) {
+      error('Error', err instanceof Error ? err.message : 'No se pudo eliminar')
+    }
+  }
+
+  const handleTestProvider = async (id: string) => {
+    try {
+      const result = await testConnection(id)
+      if (result.success) {
+        success('Éxito', result.message)
+        if (result.models) {
+          // Actualizar modelos
+        }
+      } else {
+        error('Error', result.message)
+      }
+    } catch (err) {
+      error('Error', err instanceof Error ? err.message : 'Error de conexión')
+    }
+  }
+
+  const renderGeneral = () => (
+    <div className="space-y-6 max-w-2xl">
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Layout className="h-5 w-5" />
+          General
+        </h3>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-text mb-2">Idioma</label>
+            <Select
+              value={settings.language}
+              onChange={(e) => updateSettings({ language: e.target.value })}
+              options={[
+                { value: 'es', label: 'Español' },
+                { value: 'en', label: 'English' },
+              ]}
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-medium text-text">Iniciar minimizado</p>
+              <p className="text-sm text-text-muted">La app se abre en la bandeja del sistema</p>
+            </div>
+            <Switch
+              checked={settings.startMinimized}
+              onChange={(checked) => updateSettings({ startMinimized: checked })}
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-medium text-text">Actualizaciones automáticas</p>
+              <p className="text-sm text-text-muted">Descargar e instalar actualizaciones automáticamente</p>
+            </div>
+            <Switch
+              checked={settings.autoUpdate}
+              onChange={(checked) => updateSettings({ autoUpdate: checked })}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Download className="h-5 w-5" />
+          Datos
+        </h3>
+        <div className="flex gap-3">
+          <Button variant="secondary" onClick={() => { /* export data */ }}>
+            <Download className="h-4 w-4 mr-2" />
+            Exportar datos
+          </Button>
+          <Button variant="secondary" onClick={() => { /* import data */ }}>
+            <Upload className="h-4 w-4 mr-2" />
+            Importar datos
+          </Button>
+        </div>
+      </section>
+    </div>
+  )
+
+  const renderAppearance = () => (
+    <div className="space-y-6 max-w-2xl">
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Palette className="h-5 w-5" />
+          Tema
+        </h3>
+        <div className="grid grid-cols-3 gap-3">
+          {[
+            { value: 'dark', label: 'Oscuro', icon: Moon },
+            { value: 'light', label: 'Claro', icon: Sun },
+            { value: 'system', label: 'Sistema', icon: Monitor },
+          ].map((theme) => (
+            <button
+              key={theme.value}
+              onClick={() => updateSettings({ theme: theme.value as any })}
+              className={cn(
+                'p-4 rounded-lg border-2 transition-all flex flex-col items-center gap-2',
+                settings.theme === theme.value
+                  ? 'border-accent bg-accent/10'
+                  : 'border-border hover:border-accent/50 hover:bg-surface'
+              )}
+            >
+              <theme.icon className="h-6 w-6" />
+              <span className="font-medium text-sm">{theme.label}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Palette className="h-5 w-5" />
+          Color de acento
+        </h3>
+        <div className="flex flex-wrap gap-2">
+          {['#00d4aa', '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#ef4444', '#10b981', '#06b6d4'].map((color) => (
+            <button
+              key={color}
+              onClick={() => updateSettings({ accentColor: color })}
+              className={cn(
+                'w-10 h-10 rounded-lg border-2 transition-all',
+                settings.accentColor === color ? 'border-accent scale-110' : 'border-transparent hover:border-border'
+              )}
+              style={{ backgroundColor: color }}
+              aria-label={color}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Layout className="h-5 w-5" />
+          Editor
+        </h3>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-medium text-text">Números de línea</p>
+              <p className="text-sm text-text-muted">Mostrar numeración en bloques de código</p>
+            </div>
+            <Switch
+              checked={settings.showLineNumbers}
+              onChange={(checked) => updateSettings({ showLineNumbers: checked })}
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-medium text-text">Ajuste de línea</p>
+              <p className="text-sm text-text-muted">Ajustar líneas largas automáticamente</p>
+            </div>
+            <Switch
+              checked={settings.wordWrap}
+              onChange={(checked) => updateSettings({ wordWrap: checked })}
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-text mb-2">Tamaño de fuente: {settings.fontSize}px</label>
+            <input
+              type="range"
+              min="12"
+              max="20"
+              value={settings.fontSize}
+              onChange={(e) => updateSettings({ fontSize: Number(e.target.value) })}
+              className="w-full h-2 bg-surface border border-border-input rounded-lg appearance-none accent-accent"
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="font-medium text-text">Modo compacto</p>
+              <p className="text-sm text-text-muted">Reducir espaciado en la interfaz</p>
+            </div>
+            <Switch
+              checked={settings.compactMode}
+              onChange={(checked) => updateSettings({ compactMode: checked })}
+            />
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+
+  const renderProviders = () => (
+    <div className="space-y-6 max-w-3xl">
+      <div className="flex items-center justify-between">
+        <h3 className="font-medium text-text flex items-center gap-2">
+          <Key className="h-5 w-5" />
+          Proveedores de IA
+        </h3>
+        <Button onClick={() => setShowAddProvider(true)}>
+          <ChevronRight className="h-4 w-4 mr-2" />
+          Agregar proveedor
+        </Button>
+      </div>
+
+      {providers.length === 0 ? (
+        <div className="text-center py-12 text-text-muted border border-border rounded-lg">
+          <Key className="h-12 w-12 mx-auto mb-4 opacity-50" />
+          <p className="text-lg">No hay proveedores configurados</p>
+          <p className="text-sm mt-1">Agrega tu primer proveedor para empezar a chatear</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {providers.map((provider) => {
+            const config = PROVIDER_CONFIGS[provider.type]
+            return (
+              <div
+                key={provider.id}
+                className={cn(
+                  'p-4 rounded-lg border transition-all flex items-center gap-4',
+                  editingProvider === provider.id ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/50'
+                )}
+              >
+                <div className="p-2 rounded-lg bg-surface flex-shrink-0">
+                  {config.name === 'Anthropic' && <Brain className="h-5 w-5" />}
+                  {config.name === 'OpenAI' && <Zap className="h-5 w-5" />}
+                  {config.name === 'Google (Gemini)' && <Globe className="h-5 w-5" />}
+                  {config.name === 'OpenRouter' && <Globe className="h-5 w-5" />}
+                  {config.name === 'Ollama (Local)' && <Server className="h-5 w-5" />}
+                  {config.name === 'Personalizado (OpenAI-compatible)' && <Settings className="h-5 w-5" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium text-text truncate">{provider.name}</p>
+                  <p className="text-sm text-text-muted">{config.name} • {provider.enabled ? 'Activo' : 'Inactivo'}</p>
+                </div>
+                {editingProvider === provider.id ? (
+                  <div className="flex items-center gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => { updateProvider({ id: provider.id, updates: { enabled: !provider.enabled } }); setEditingProvider(null) }}>
+                      {provider.enabled ? 'Desactivar' : 'Activar'}
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => setEditingProvider(null)}>
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <Button variant="ghost" size="icon" onClick={() => handleTestProvider(provider.id)} title="Probar conexión">
+                      <RefreshCw className="h-4 w-4" />
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => setEditingProvider(provider.id)} title="Editar">
+                      <Edit2 className="h-4 w-4" />
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => handleDeleteProvider(provider.id)} title="Eliminar" className="text-danger hover:text-danger">
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+
+  const renderShortcuts = () => (
+    <div className="max-w-2xl">
+      <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+        <Keyboard className="h-5 w-5" />
+        Atajos de teclado
+      </h3>
+      <div className="space-y-2">
+        {[
+          { action: 'Nueva conversación', keys: 'Cmd + N' },
+          { action: 'Ventana rápida', keys: 'Cmd + Shift + Q' },
+          { action: 'Toggle sidebar', keys: 'Cmd + B' },
+          { action: 'Configuración', keys: 'Cmd + ,' },
+          { action: 'Dictado', keys: 'Cmd + Shift + D' },
+          { action: 'Buscar', keys: 'Cmd + K' },
+          { action: 'Siguiente chat', keys: 'Cmd + ]' },
+          { action: 'Chat anterior', keys: 'Cmd + [' },
+        ].map((shortcut) => (
+          <div key={shortcut.action} className="flex items-center justify-between px-4 py-3 bg-surface border border-border rounded-lg">
+            <span className="text-text">{shortcut.action}</span>
+            <kbd className="px-3 py-1 bg-surface-elevated border border-border-input rounded text-sm font-mono text-text-muted">
+              {shortcut.keys}
+            </kbd>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  const renderAdvanced = () => (
+    <div className="max-w-2xl space-y-6">
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Trash2 className="h-5 w-5" />
+          Zona de peligro
+        </h3>
+        <div className="space-y-4 p-4 bg-danger/10 border border-danger/30 rounded-lg">
+          <div>
+            <p className="font-medium text-danger">Eliminar todos los datos</p>
+            <p className="text-sm text-text-muted">Esto eliminará conversaciones, proveedores, configuraciones y claves API. No se puede deshacer.</p>
+          </div>
+          <Button variant="danger" onClick={() => { /* confirm and delete */ }}>
+            <Trash2 className="h-4 w-4 mr-2" />
+            Eliminar todo
+          </Button>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="font-medium text-text mb-4 flex items-center gap-2">
+          <Layout className="h-5 w-5" />
+          Información de la app
+        </h3>
+        <div className="space-y-2 text-sm">
+          <div className="flex justify-between">
+            <span className="text-text-muted">Versión</span>
+            <span className="text-text">0.1.0</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-text-muted">Framework</span>
+            <span className="text-text">Tauri v2 + React 19</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-text-muted">Backend</span>
+            <span className="text-text">Rust + SQLite</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+
+  const tabContent = {
+    profile: () => <ProfileSettings />,
+    general: renderGeneral,
+    appearance: renderAppearance,
+    providers: renderProviders,
+    tools: () => <ToolsSettings />,
+    shortcuts: renderShortcuts,
+    advanced: renderAdvanced,
+  }
+
+  return (
+    <div className="flex h-full">
+      {/* Sidebar tabs */}
+      <aside className="w-56 bg-surface border-r border-border flex flex-col">
+        <div className="p-4 border-b border-border">
+          <h2 className="font-semibold text-text">Configuración</h2>
+        </div>
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                'w-full px-3 py-2.5 rounded-lg text-left transition-all flex items-center gap-3',
+                activeTab === tab.id
+                  ? 'bg-accent/10 text-accent'
+                  : 'text-text-muted hover:bg-surface hover:text-text'
+              )}
+            >
+              <tab.icon className="h-5 w-5 flex-shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="p-4 border-t border-border">
+          <Button variant="ghost" className="w-full justify-start" onClick={() => setCurrentView('chat')}>
+            <ChevronRight className="h-4 w-4 mr-2" style={{ transform: 'rotate(180deg)' }} />
+            Volver al chat
+          </Button>
+        </div>
+      </aside>
+
+      {/* Content */}
+      <main className="flex-1 overflow-y-auto p-8">
+        <div className="max-w-4xl mx-auto animate-in">
+          {tabContent[activeTab as keyof typeof tabContent]?.()}
+        </div>
+      </main>
+
+      {/* Modals */}
+      <Modal isOpen={showAddProvider} onClose={() => setShowAddProvider(false)} title="Agregar proveedor">
+        <div className="space-y-4">
+          <Select
+            label="Tipo"
+            value={newProviderForm.type}
+            onChange={(e) => setNewProviderForm({ ...newProviderForm, type: e.target.value as ProviderType })}
+            options={Object.entries(PROVIDER_CONFIGS).map(([key, cfg]) => ({ value: key, label: cfg.name }))}
+          />
+          <Input
+            label="Nombre"
+            value={newProviderForm.name}
+            onChange={(e) => setNewProviderForm({ ...newProviderForm, name: e.target.value })}
+            placeholder="Mi Anthropic"
+          />
+          {PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey && (
+            <Input
+              label="API Key"
+              type="password"
+              value={newProviderForm.apiKey}
+              onChange={(e) => setNewProviderForm({ ...newProviderForm, apiKey: e.target.value })}
+              placeholder="sk-..."
+            />
+          )}
+          <Input
+            label="Base URL (opcional)"
+            value={newProviderForm.baseUrl}
+            onChange={(e) => setNewProviderForm({ ...newProviderForm, baseUrl: e.target.value })}
+            placeholder={PROVIDER_CONFIGS[newProviderForm.type].defaultBaseUrl}
+          />
+          <div className="flex justify-end gap-2 pt-4">
+            <Button variant="secondary" onClick={() => setShowAddProvider(false)}>Cancelar</Button>
+            <Button onClick={handleSaveProvider}>Guardar</Button>
+          </div>
+        </div>
+      </Modal>
+
+    </div>
+  )
+}
+
+const Switch = ({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) => (
+  <button
+    onClick={() => onChange(!checked)}
+    className={cn(
+      'relative w-11 h-6 rounded-full transition-colors',
+      checked ? 'bg-accent' : 'bg-border-input'
+    )}
+    role="switch"
+    aria-checked={checked}
+  >
+    <span
+      className={cn(
+        'absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform',
+        checked && 'translate-x-5'
+      )}
+    />
+  </button>
+)

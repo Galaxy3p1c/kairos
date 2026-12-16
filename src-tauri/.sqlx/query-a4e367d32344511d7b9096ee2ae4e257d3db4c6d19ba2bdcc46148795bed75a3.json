@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider_id, model_id, system_prompt FROM conversations WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "model_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "system_prompt",
+        "ordinal": 2,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a4e367d32344511d7b9096ee2ae4e257d3db4c6d19ba2bdcc46148795bed75a3"
+}

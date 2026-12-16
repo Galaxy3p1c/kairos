@@ -1,0 +1,112 @@
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { getSettings, updateSettings } from '../utils/tauri'
+import type { Settings, SettingsUpdate } from '../types'
+import { useAppStore } from '../stores/appStore'
+import { useEffect } from 'react'
+
+// Importar funciones de Tauri
+import {
+  minimizeWindow,
+  maximizeWindow,
+  closeWindow,
+  showWindow,
+  hideWindow,
+  isWindowMaximized,
+  registerGlobalHotkey,
+  unregisterGlobalHotkey,
+  checkForUpdates,
+  installUpdate,
+} from '../utils/tauri'
+
+/** Hook para configuración de la app */
+export function useSettings() {
+  const { settings, setSettings, updateSettings: updateSettingsStore } = useAppStore()
+  const queryClient = useQueryClient()
+
+  const query = useQuery({
+    queryKey: ['settings'],
+    queryFn: getSettings,
+    placeholderData: settings,
+    staleTime: Infinity,
+  })
+
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData) setSettings(query.data)
+  }, [query.data, query.isPlaceholderData, setSettings])
+
+  // Aplicar tema al documento
+  useEffect(() => {
+    if (query.data) {
+      const theme = query.data.theme
+      if (theme === 'system') {
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+        document.documentElement.setAttribute('data-theme', prefersDark ? 'dark' : 'light')
+      } else {
+        document.documentElement.setAttribute('data-theme', theme)
+      }
+      // Aplicar color de acento
+      document.documentElement.style.setProperty('--color-accent', hexToChannels(query.data.accentColor))
+      // Calcular hover color (más claro)
+      const hex = query.data.accentColor.replace('#', '')
+      const r = parseInt(hex.slice(0, 2), 16)
+      const g = parseInt(hex.slice(2, 4), 16)
+      const b = parseInt(hex.slice(4, 6), 16)
+      const lighterR = Math.min(255, r + 30)
+      const lighterG = Math.min(255, g + 30)
+      const lighterB = Math.min(255, b + 30)
+      document.documentElement.style.setProperty(
+        '--color-accent-hover',
+        `${lighterR} ${lighterG} ${lighterB}`
+      )
+    }
+  }, [query.data])
+
+  const updateMutation = useMutation({
+    mutationFn: (updates: SettingsUpdate) => updateSettings(updates),
+    onSuccess: (newSettings) => {
+      updateSettingsStore(newSettings)
+      queryClient.invalidateQueries({ queryKey: ['settings'] })
+    },
+  })
+
+  return {
+    settings: query.data || settings,
+    isLoading: query.isLoading,
+    error: query.error,
+    updateSettings: updateMutation.mutateAsync,
+    isUpdating: updateMutation.isPending,
+  }
+}
+
+/** Hook para acciones de ventana */
+export function useWindowControls() {
+  return {
+    minimize: minimizeWindow,
+    maximize: maximizeWindow,
+    close: closeWindow,
+    show: showWindow,
+    hide: hideWindow,
+    isMaximized: isWindowMaximized,
+  }
+}
+
+/** Hook para atajos globales */
+export function useGlobalHotkeys() {
+  return {
+    register: registerGlobalHotkey,
+    unregister: unregisterGlobalHotkey,
+  }
+}
+
+/** Hook para actualizaciones */
+export function useUpdater() {
+  return {
+    check: checkForUpdates,
+    install: installUpdate,
+  }
+}
+/** '#00d4aa' -> '0 212 170' (formato que usan los tokens de color de Tailwind). */
+function hexToChannels(hex: string): string {
+  const h = hex.replace('#', '')
+  return `${parseInt(h.slice(0, 2), 16)} ${parseInt(h.slice(2, 4), 16)} ${parseInt(h.slice(4, 6), 16)}`
+}

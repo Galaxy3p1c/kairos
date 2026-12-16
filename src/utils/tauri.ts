@@ -1,0 +1,319 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type {
+  Provider,
+  NewProvider,
+  ProviderUpdate,
+  Model,
+  Conversation,
+  CreateConversation,
+  ConversationWithMessages,
+  Message,
+  SendMessage,
+  TestConnectionResult,
+  MCPSERVER,
+  MCPServerInput,
+  Settings,
+  SettingsUpdate,
+} from '../types'
+
+/** Wrapper tipado para comandos Tauri */
+
+// Provider commands
+export async function listProviders(): Promise<Provider[]> {
+  return invoke('list_providers')
+}
+
+export async function addProvider(provider: NewProvider): Promise<Provider> {
+  return invoke('add_provider', { provider })
+}
+
+export async function updateProvider(id: string, updates: ProviderUpdate): Promise<Provider> {
+  return invoke('update_provider', { id, updates })
+}
+
+export async function deleteProvider(id: string): Promise<void> {
+  return invoke('delete_provider', { id })
+}
+
+export async function testProviderConnection(id: string): Promise<TestConnectionResult> {
+  return invoke('test_provider_connection', { id })
+}
+
+/** Prueba una configuración sin guardarla y devuelve sus modelos. */
+export async function previewModels(provider: NewProvider): Promise<TestConnectionResult> {
+  return invoke('preview_models', { provider })
+}
+
+export async function fetchModels(providerId: string): Promise<Model[]> {
+  return invoke('fetch_models', { providerId })
+}
+
+export async function storeApiKey(providerId: string, key: string): Promise<void> {
+  return invoke('store_api_key', { providerId, key })
+}
+
+/** true si el proveedor tiene una API key guardada. */
+export async function getApiKey(providerId: string): Promise<boolean> {
+  return invoke('get_api_key', { providerId })
+}
+
+export async function deleteApiKey(providerId: string): Promise<void> {
+  return invoke('delete_api_key', { providerId })
+}
+
+// Conversation commands
+export async function createConversation(data: CreateConversation): Promise<Conversation> {
+  return invoke('create_conversation', { data })
+}
+
+export async function setConversationWorkspace(id: string, workspace: string | null): Promise<void> {
+  return invoke('set_conversation_workspace', { id, workspace })
+}
+
+export async function listConversations(): Promise<Conversation[]> {
+  return invoke('list_conversations')
+}
+
+export async function getConversation(id: string): Promise<ConversationWithMessages> {
+  return invoke('get_conversation', { id })
+}
+
+export async function updateConversationTitle(id: string, title: string): Promise<void> {
+  return invoke('update_conversation_title', { id, title })
+}
+
+export async function archiveConversation(id: string): Promise<void> {
+  return invoke('archive_conversation', { id })
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  return invoke('delete_conversation', { id })
+}
+
+// Message commands
+export async function sendMessage(conversationId: string, message: SendMessage): Promise<Message> {
+  return invoke('send_message', { conversationId, message })
+}
+
+/** Eventos emitidos por el backend en `stream-{conversationId}`. */
+export type StreamEvent =
+  | { type: 'user'; message: Message }
+  | { type: 'content'; content: string }
+  | { type: 'step'; message: Message }
+  | { type: 'toolStart'; toolCallId: string }
+  | {
+      type: 'toolApproval'
+      requestId: string
+      toolCallId: string
+      name: string
+      label: string
+      input: Record<string, unknown>
+      dangerous: boolean
+    }
+  | { type: 'tool'; message: Message }
+  | { type: 'done'; message: Message }
+  | { type: 'error'; error: string }
+
+/**
+ * Envía un mensaje y recibe la respuesta por trozos.
+ * Se resuelve cuando la respuesta termina (bien o con error).
+ */
+export async function streamMessage(
+  conversationId: string,
+  message: SendMessage,
+  handlers: {
+    onUser?: (message: Message) => void
+    onChunk: (chunk: string) => void
+    onStep?: (message: Message) => void
+    onToolStart?: (toolCallId: string) => void
+    onToolApproval?: (request: Extract<StreamEvent, { type: 'toolApproval' }>) => void
+    onTool?: (message: Message) => void
+    onDone: (message: Message) => void
+    onError: (error: string) => void
+  }
+): Promise<void> {
+  let finished = false
+  const unlisten = await listen<StreamEvent>(`stream-${conversationId}`, (event) => {
+    const ev = event.payload
+    if (finished) return
+    if (ev.type === 'user') handlers.onUser?.(ev.message)
+    else if (ev.type === 'content') handlers.onChunk(ev.content)
+    else if (ev.type === 'step') handlers.onStep?.(ev.message)
+    else if (ev.type === 'toolStart') handlers.onToolStart?.(ev.toolCallId)
+    else if (ev.type === 'toolApproval') handlers.onToolApproval?.(ev)
+    else if (ev.type === 'tool') handlers.onTool?.(ev.message)
+    else if (ev.type === 'done') { finished = true; handlers.onDone(ev.message) }
+    else if (ev.type === 'error') { finished = true; handlers.onError(ev.error) }
+  })
+
+  try {
+    await invoke('stream_message', { conversationId, message })
+  } catch (error) {
+    if (!finished) {
+      finished = true
+      handlers.onError(typeof error === 'string' ? error : error instanceof Error ? error.message : 'Error desconocido')
+    }
+  } finally {
+    unlisten()
+  }
+}
+
+export async function respondToolApproval(requestId: string, approved: boolean): Promise<void> {
+  return invoke('respond_tool_approval', { requestId, approved })
+}
+
+export async function cancelStream(conversationId: string): Promise<void> {
+  return invoke('cancel_stream', { conversationId })
+}
+
+// Uso y límites
+export async function getUsage(conversationId?: string | null): Promise<import('../types').UsageReport> {
+  return invoke('get_usage', { conversationId: conversationId ?? null })
+}
+
+export async function getProviderCredits(providerId: string): Promise<import('../types').Credits | null> {
+  return invoke('get_provider_credits', { providerId })
+}
+
+// Skills
+export async function listSkills(workspace?: string | null): Promise<import('../types').Skill[]> {
+  return invoke('list_skills', { workspace: workspace ?? null })
+}
+
+export async function readSkill(path: string): Promise<string> {
+  return invoke('read_skill', { path })
+}
+
+export async function installSkill(source: string): Promise<import('../types').Skill> {
+  return invoke('install_skill', { source })
+}
+
+export async function deleteSkill(path: string): Promise<void> {
+  return invoke('delete_skill', { path })
+}
+
+export async function skillsFolder(): Promise<string> {
+  return invoke('skills_folder')
+}
+
+// MCP commands
+export async function listMCPServers(): Promise<MCPSERVER[]> {
+  return invoke('list_mcp_servers')
+}
+
+export async function addMCPServer(server: MCPServerInput): Promise<MCPSERVER> {
+  return invoke('add_mcp_server', { server })
+}
+
+export async function updateMCPServer(id: string, server: MCPServerInput): Promise<MCPSERVER> {
+  return invoke('update_mcp_server', { id, server })
+}
+
+export async function deleteMCPServer(id: string): Promise<void> {
+  return invoke('delete_mcp_server', { id })
+}
+
+export async function startMCPServer(id: string): Promise<MCPSERVER> {
+  return invoke('start_mcp_server', { id })
+}
+
+export async function stopMCPServer(id: string): Promise<MCPSERVER> {
+  return invoke('stop_mcp_server', { id })
+}
+
+// Settings commands
+export async function getSettings(): Promise<Settings> {
+  return invoke('get_settings')
+}
+
+export async function updateSettings(settings: SettingsUpdate): Promise<Settings> {
+  return invoke('update_settings', { updates: settings })
+}
+
+// Global hotkey
+export async function registerGlobalHotkey(action: string): Promise<void> {
+  return invoke('register_global_hotkey', { action })
+}
+
+export async function unregisterGlobalHotkey(action: string): Promise<void> {
+  return invoke('unregister_global_hotkey', { action })
+}
+
+// File operations
+export async function readFile(path: string): Promise<string> {
+  return invoke('read_file', { path })
+}
+
+export async function writeFile(path: string, content: string): Promise<void> {
+  return invoke('write_file', { path, content })
+}
+
+export async function pickFile(options?: { multiple?: boolean; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string[]> {
+  return invoke('pick_file', { options })
+}
+
+export async function saveFile(content: string, suggestedName: string): Promise<string | null> {
+  return invoke('save_file', { content, suggestedName })
+}
+
+// App info
+export async function getAppVersion(): Promise<string> {
+  return invoke('get_app_version')
+}
+
+export async function checkForUpdates(): Promise<{ available: boolean; version?: string; notes?: string }> {
+  return invoke('check_for_updates')
+}
+
+export async function installUpdate(): Promise<void> {
+  return invoke('install_update')
+}
+
+// Window controls
+export async function minimizeWindow(): Promise<void> {
+  return invoke('minimize_window')
+}
+
+export async function maximizeWindow(): Promise<void> {
+  return invoke('maximize_window')
+}
+
+export async function closeWindow(): Promise<void> {
+  return invoke('close_window')
+}
+
+export async function showWindow(): Promise<void> {
+  return invoke('show_window')
+}
+
+export async function hideWindow(): Promise<void> {
+  return invoke('hide_window')
+}
+
+export async function isWindowMaximized(): Promise<boolean> {
+  return invoke('is_window_maximized')
+}
+
+// System
+export async function openExternal(url: string): Promise<void> {
+  return invoke('open_external', { url })
+}
+
+export async function showItemInFolder(path: string): Promise<void> {
+  return invoke('show_item_in_folder', { path })
+}
+
+// Clipboard
+export async function writeText(text: string): Promise<void> {
+  return invoke('write_text', { text })
+}
+
+export async function readText(): Promise<string> {
+  return invoke('read_text')
+}
+
+// Notifications
+export async function sendNotification(title: string, body: string): Promise<void> {
+  return invoke('send_notification', { title, body })
+}

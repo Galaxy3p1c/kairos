@@ -1,0 +1,1275 @@
+//! Proveedores de IA.
+//!
+//! Cada proveedor implementa `AiProvider`: listar modelos y hacer una petición de chat
+//! en streaming, llamando a `on_delta` con cada trozo de texto que llega.
+
+use anyhow::{anyhow, bail, Result};
+use async_trait::async_trait;
+use futures::StreamExt;
+use parking_lot::RwLock;
+use reqwest::{Client, RequestBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::keyring::KeyringManager;
+
+// ---------------------------------------------------------------------------
+// Tipos compartidos con el frontend (camelCase en JSON)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderType {
+    #[default]
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAI,
+    Google,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    Ollama,
+    Custom,
+}
+
+impl ProviderType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProviderType::Anthropic => "anthropic",
+            ProviderType::OpenAI => "openai",
+            ProviderType::Google => "google",
+            ProviderType::OpenRouter => "openrouter",
+            ProviderType::Ollama => "ollama",
+            ProviderType::Custom => "custom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s.to_lowercase().as_str() {
+            "anthropic" => ProviderType::Anthropic,
+            "openai" => ProviderType::OpenAI,
+            "google" => ProviderType::Google,
+            "openrouter" => ProviderType::OpenRouter,
+            "ollama" => ProviderType::Ollama,
+            "custom" => ProviderType::Custom,
+            other => bail!("Tipo de proveedor desconocido: {other}"),
+        })
+    }
+
+    pub fn default_base_url(&self) -> &'static str {
+        match self {
+            ProviderType::Anthropic => "https://api.anthropic.com",
+            ProviderType::OpenAI => "https://api.openai.com/v1",
+            ProviderType::Google => "https://generativelanguage.googleapis.com/v1beta",
+            ProviderType::OpenRouter => "https://openrouter.ai/api/v1",
+            ProviderType::Ollama => "http://localhost:11434/v1",
+            ProviderType::Custom => "",
+        }
+    }
+
+    pub fn requires_api_key(&self) -> bool {
+        !matches!(self, ProviderType::Ollama | ProviderType::Custom)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub r#type: ProviderType,
+    pub base_url: Option<String>,
+    pub default_model_id: Option<String>,
+    pub enabled: bool,
+    pub config_json: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewProvider {
+    pub name: String,
+    pub r#type: ProviderType,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub default_model_id: Option<String>,
+    pub config_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUpdate {
+    pub name: Option<String>,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub default_model_id: Option<String>,
+    pub enabled: Option<bool>,
+    pub config_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    pub id: String,
+    pub provider_id: String,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub context_window: Option<i64>,
+    pub max_output: Option<i64>,
+    pub capabilities: Vec<String>,
+    pub enabled: bool,
+}
+
+impl Model {
+    fn new(id: &str, display_name: Option<&str>) -> Self {
+        Self {
+            id: id.to_string(),
+            provider_id: String::new(),
+            name: id.to_string(),
+            display_name: display_name.map(str::to_string),
+            context_window: None,
+            max_output: None,
+            capabilities: vec!["streaming".into()],
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionResult {
+    pub success: bool,
+    pub message: String,
+    pub models: Option<Vec<Model>>,
+    pub latency: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// Una herramienta que el modelo puede pedir usar.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Petición del modelo para ejecutar una herramienta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    /// Datos opacos del proveedor que hay que devolver tal cual (p. ej. `thoughtSignature` de Gemini).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Value>,
+}
+
+/// Resultado de ejecutar una herramienta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResult {
+    pub tool_call_id: String,
+    pub name: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Block {
+    Text(String),
+    ToolUse(ToolCall),
+    ToolResult(ToolResult),
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub blocks: Vec<Block>,
+}
+
+impl ChatMessage {
+    pub fn text(role: Role, text: impl Into<String>) -> Self {
+        Self { role, blocks: vec![Block::Text(text.into())] }
+    }
+
+    fn texts(&self) -> String {
+        self.blocks
+            .iter()
+            .filter_map(|b| if let Block::Text(t) = b { Some(t.as_str()) } else { None })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatRequest {
+    pub model: String,
+    pub system: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    pub max_tokens: u32,
+    pub temperature: Option<f32>,
+    pub tools: Vec<ToolSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatResult {
+    pub content: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: Option<TokenUsage>,
+    /// Límites de uso que el proveedor informa en las cabeceras de la respuesta.
+    pub limits: Option<RateLimits>,
+}
+
+/// Un límite (peticiones o tokens) con lo que queda y cuándo se renueva.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    pub limit: Option<u64>,
+    pub remaining: Option<u64>,
+    /// Momento de renovación (ISO 8601) o duración relativa («6m0s»), tal como lo envía el proveedor.
+    pub reset: Option<String>,
+}
+
+impl Limit {
+    fn is_empty(&self) -> bool {
+        self.limit.is_none() && self.remaining.is_none()
+    }
+}
+
+/// Límites por minuto que informan Anthropic (anthropic-ratelimit-*) y OpenAI/compatibles (x-ratelimit-*).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimits {
+    pub requests: Option<Limit>,
+    pub tokens: Option<Limit>,
+    pub input_tokens: Option<Limit>,
+    pub output_tokens: Option<Limit>,
+    /// Marca de tiempo (ms) de cuando se leyeron.
+    pub captured_at: i64,
+}
+
+impl RateLimits {
+    pub fn from_headers(h: &reqwest::header::HeaderMap) -> Option<Self> {
+        let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let num = |name: &str| get(name).and_then(|v| v.trim().parse::<u64>().ok());
+        let anthropic = |kind: &str| Limit {
+            limit: num(&format!("anthropic-ratelimit-{kind}-limit")),
+            remaining: num(&format!("anthropic-ratelimit-{kind}-remaining")),
+            reset: get(&format!("anthropic-ratelimit-{kind}-reset")),
+        };
+        let openai = |kind: &str| Limit {
+            limit: num(&format!("x-ratelimit-limit-{kind}")),
+            remaining: num(&format!("x-ratelimit-remaining-{kind}")),
+            reset: get(&format!("x-ratelimit-reset-{kind}")),
+        };
+        let pick = |a: Limit, b: Limit| if !a.is_empty() { Some(a) } else if !b.is_empty() { Some(b) } else { None };
+        let limits = RateLimits {
+            requests: pick(anthropic("requests"), openai("requests")),
+            tokens: pick(anthropic("tokens"), openai("tokens")),
+            input_tokens: pick(anthropic("input-tokens"), Limit::default()),
+            output_tokens: pick(anthropic("output-tokens"), Limit::default()),
+            captured_at: chrono::Utc::now().timestamp_millis(),
+        };
+        (limits.requests.is_some() || limits.tokens.is_some() || limits.input_tokens.is_some()).then_some(limits)
+    }
+}
+
+/// Saldo de créditos de la cuenta (solo algunos proveedores lo exponen, p. ej. OpenRouter).
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Credits {
+    /// Límite de gasto de la clave (None = sin límite).
+    pub limit: Option<f64>,
+    pub remaining: Option<f64>,
+    pub used: Option<f64>,
+    pub currency: String,
+}
+
+pub type DeltaFn<'a> = &'a mut (dyn FnMut(&str) + Send);
+
+#[async_trait]
+pub trait AiProvider: Send + Sync {
+    async fn list_models(&self) -> Result<Vec<Model>>;
+    async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult>;
+    /// Créditos restantes de la cuenta, si el proveedor lo permite.
+    async fn credits(&self) -> Result<Option<Credits>> {
+        Ok(None)
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Utilidades HTTP / SSE
+// ---------------------------------------------------------------------------
+
+/// Envía la petición y convierte respuestas no-2xx en un error legible.
+async fn send_checked(req: RequestBuilder) -> Result<reqwest::Response> {
+    let resp = req.send().await.map_err(|e| anyhow!("No se pudo conectar: {e}"))?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let detail = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.pointer("/error"))
+                .or_else(|| v.pointer("/message"))
+                .and_then(|m| m.as_str().map(str::to_string))
+        })
+        .unwrap_or(body);
+    bail!("Error HTTP {}: {}", status.as_u16(), detail.trim())
+}
+
+/// Lee una respuesta Server-Sent Events y llama a `on_event(event, data)` por cada evento.
+/// Devuelve `false` desde el callback para dejar de leer.
+pub(crate) async fn read_sse<F>(resp: reqwest::Response, mut on_event: F) -> Result<()>
+where
+    F: FnMut(Option<&str>, &str) -> Result<bool>,
+{
+    let mut stream = resp.bytes_stream();
+    let mut buf = String::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        if buf.contains('\r') {
+            buf = buf.replace("\r\n", "\n");
+        }
+        while let Some(pos) = buf.find("\n\n") {
+            let block: String = buf.drain(..pos + 2).collect();
+            if let Some((event, data)) = parse_sse_block(&block) {
+                if !on_event(event.as_deref(), &data)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    if let Some((event, data)) = parse_sse_block(&buf) {
+        on_event(event.as_deref(), &data)?;
+    }
+    Ok(())
+}
+
+fn parse_sse_block(block: &str) -> Option<(Option<String>, String)> {
+    let mut event = None;
+    let mut data = Vec::new();
+    for line in block.lines() {
+        if let Some(v) = line.strip_prefix("event:") {
+            event = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("data:") {
+            data.push(v.strip_prefix(' ').unwrap_or(v));
+        }
+    }
+    if data.is_empty() {
+        None
+    } else {
+        Some((event, data.join("\n")))
+    }
+}
+
+fn trim_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Anthropic (Messages API)
+// ---------------------------------------------------------------------------
+
+pub struct AnthropicProvider {
+    client: Client,
+    base_url: String,
+    api_key: String,
+}
+
+impl AnthropicProvider {
+    fn request(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
+        self.client
+            .request(method, format!("{}{}", self.base_url, path))
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", "2023-06-01")
+    }
+
+    fn message_json(m: &ChatMessage) -> Value {
+        let content: Vec<Value> = m
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text(t) if t.trim().is_empty() => None,
+                Block::Text(t) => Some(json!({ "type": "text", "text": t })),
+                Block::ToolUse(c) => Some(json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.input })),
+                Block::ToolResult(r) => Some(json!({
+                    "type": "tool_result",
+                    "tool_use_id": r.tool_call_id,
+                    "content": r.content,
+                    "is_error": r.is_error,
+                })),
+            })
+            .collect();
+        json!({ "role": if m.role == Role::User { "user" } else { "assistant" }, "content": content })
+    }
+}
+
+#[async_trait]
+impl AiProvider for AnthropicProvider {
+    async fn list_models(&self) -> Result<Vec<Model>> {
+        let resp = send_checked(self.request(reqwest::Method::GET, "/v1/models?limit=100")).await?;
+        let body: Value = resp.json().await?;
+        let models = body["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?;
+                        let mut model = Model::new(id, m["display_name"].as_str());
+                        model.capabilities = vec!["streaming".into(), "vision".into(), "tools".into()];
+                        Some(model)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(models)
+    }
+
+    async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult> {
+        let messages: Vec<Value> = request.messages.iter().map(Self::message_json).collect();
+        let mut body = json!({
+            "model": request.model,
+            "max_tokens": request.max_tokens,
+            "messages": messages,
+            "stream": true,
+        });
+        if let Some(system) = &request.system {
+            body["system"] = json!(system);
+        }
+        if let Some(t) = request.temperature {
+            body["temperature"] = json!(t);
+        }
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request
+                .tools
+                .iter()
+                .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
+                .collect::<Vec<_>>());
+        }
+
+        let resp = send_checked(self.request(reqwest::Method::POST, "/v1/messages").json(&body)).await?;
+        let limits = RateLimits::from_headers(resp.headers());
+
+        let mut result = ChatResult { limits, ..Default::default() };
+        let mut usage = TokenUsage::default();
+        // Bloque tool_use en curso: (id, nombre, JSON parcial)
+        let mut current_tool: Option<(String, String, String)> = None;
+        read_sse(resp, |_event, data| {
+            let v: Value = match serde_json::from_str(data) {
+                Ok(v) => v,
+                Err(_) => return Ok(true),
+            };
+            match v["type"].as_str().unwrap_or_default() {
+                "message_start" => {
+                    usage.input = v.pointer("/message/usage/input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                }
+                "content_block_start" => {
+                    let block = &v["content_block"];
+                    if block["type"] == "tool_use" {
+                        current_tool = Some((
+                            block["id"].as_str().unwrap_or_default().to_string(),
+                            block["name"].as_str().unwrap_or_default().to_string(),
+                            String::new(),
+                        ));
+                    }
+                }
+                "content_block_delta" => match v.pointer("/delta/type").and_then(Value::as_str) {
+                    Some("text_delta") => {
+                        if let Some(text) = v.pointer("/delta/text").and_then(Value::as_str) {
+                            result.content.push_str(text);
+                            on_delta(text);
+                        }
+                    }
+                    Some("input_json_delta") => {
+                        if let (Some(tool), Some(part)) =
+                            (current_tool.as_mut(), v.pointer("/delta/partial_json").and_then(Value::as_str))
+                        {
+                            tool.2.push_str(part);
+                        }
+                    }
+                    _ => {}
+                },
+                "content_block_stop" => {
+                    if let Some((id, name, json_str)) = current_tool.take() {
+                        let input = if json_str.trim().is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str(&json_str).unwrap_or(json!({}))
+                        };
+                        result.tool_calls.push(ToolCall { id, name, input, extra: None });
+                    }
+                }
+                "message_delta" => {
+                    if let Some(out) = v.pointer("/usage/output_tokens").and_then(Value::as_u64) {
+                        usage.output = out;
+                    }
+                }
+                "message_stop" => return Ok(false),
+                "error" => {
+                    let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("error desconocido");
+                    bail!("Anthropic: {msg}");
+                }
+                _ => {}
+            }
+            Ok(true)
+        })
+        .await?;
+
+        usage.total = usage.input + usage.output;
+        result.usage = Some(usage);
+        Ok(result)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI y compatibles (OpenAI, OpenRouter, Ollama /v1, Custom)
+// ---------------------------------------------------------------------------
+
+pub struct OpenAiCompatProvider {
+    client: Client,
+    base_url: String,
+    api_key: Option<String>,
+    kind: ProviderType,
+}
+
+impl OpenAiCompatProvider {
+    fn request(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
+        let mut req = self.client.request(method, format!("{}{}", self.base_url, path));
+        if let Some(key) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        if self.kind == ProviderType::OpenRouter {
+            req = req.header("X-Title", "Kairos");
+        }
+        req
+    }
+
+    fn messages_json(request: &ChatRequest) -> Vec<Value> {
+        let mut out = Vec::new();
+        if let Some(system) = &request.system {
+            out.push(json!({ "role": "system", "content": system }));
+        }
+        for m in &request.messages {
+            // Los resultados de herramientas van como mensajes "tool" independientes.
+            let results: Vec<&ToolResult> = m
+                .blocks
+                .iter()
+                .filter_map(|b| if let Block::ToolResult(r) = b { Some(r) } else { None })
+                .collect();
+            for r in &results {
+                out.push(json!({ "role": "tool", "tool_call_id": r.tool_call_id, "content": r.content }));
+            }
+            let text = m.texts();
+            let calls: Vec<Value> = m
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::ToolUse(c) => Some(json!({
+                        "id": c.id,
+                        "type": "function",
+                        "function": { "name": c.name, "arguments": c.input.to_string() },
+                    })),
+                    _ => None,
+                })
+                .collect();
+            match m.role {
+                Role::User if !text.trim().is_empty() || results.is_empty() => {
+                    out.push(json!({ "role": "user", "content": text }));
+                }
+                Role::User => {}
+                Role::Assistant => {
+                    let mut msg = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) } });
+                    if !calls.is_empty() {
+                        msg["tool_calls"] = json!(calls);
+                    }
+                    out.push(msg);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[async_trait]
+impl AiProvider for OpenAiCompatProvider {
+    async fn credits(&self) -> Result<Option<Credits>> {
+        if self.kind != ProviderType::OpenRouter {
+            return Ok(None);
+        }
+        let resp = send_checked(self.request(reqwest::Method::GET, "/key")).await?;
+        let v: Value = resp.json().await?;
+        let d = &v["data"];
+        Ok(Some(Credits {
+            limit: d["limit"].as_f64(),
+            remaining: d["limit_remaining"].as_f64(),
+            used: d["usage"].as_f64(),
+            currency: "USD".into(),
+        }))
+    }
+
+    async fn list_models(&self) -> Result<Vec<Model>> {
+        let resp = send_checked(self.request(reqwest::Method::GET, "/models")).await?;
+        let body: Value = resp.json().await?;
+        let mut models: Vec<Model> = body["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?;
+                        let mut model = Model::new(id, m["name"].as_str());
+                        model.context_window = m["context_length"].as_i64();
+                        Some(model)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.kind == ProviderType::OpenAI {
+            // La lista de OpenAI incluye embeddings, audio, imágenes… nos quedamos con los de chat.
+            models.retain(|m| {
+                let id = m.id.as_str();
+                (id.starts_with("gpt-") || id.starts_with("o1") || id.starts_with("o3") || id.starts_with("o4") || id.starts_with("chatgpt"))
+                    && !["audio", "realtime", "transcribe", "tts", "image", "search"].iter().any(|x| id.contains(x))
+            });
+        }
+        models.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(models)
+    }
+
+    async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult> {
+        let mut body = json!({
+            "model": request.model,
+            "messages": Self::messages_json(&request),
+            "stream": true,
+        });
+        if matches!(self.kind, ProviderType::OpenAI | ProviderType::OpenRouter) {
+            body["stream_options"] = json!({ "include_usage": true });
+        }
+        if self.kind == ProviderType::OpenAI {
+            body["max_completion_tokens"] = json!(request.max_tokens);
+        } else {
+            body["max_tokens"] = json!(request.max_tokens);
+        }
+        if let Some(t) = request.temperature {
+            body["temperature"] = json!(t);
+        }
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request
+                .tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": { "name": t.name, "description": t.description, "parameters": t.input_schema },
+                }))
+                .collect::<Vec<_>>());
+        }
+
+        let resp = send_checked(self.request(reqwest::Method::POST, "/chat/completions").json(&body)).await?;
+        let limits = RateLimits::from_headers(resp.headers());
+
+        let mut result = ChatResult { limits, ..Default::default() };
+        // Llamadas a herramientas por índice: (id, nombre, argumentos parciales)
+        let mut calls: Vec<(String, String, String)> = Vec::new();
+        read_sse(resp, |_event, data| {
+            if data.trim() == "[DONE]" {
+                return Ok(false);
+            }
+            let v: Value = match serde_json::from_str(data) {
+                Ok(v) => v,
+                Err(_) => return Ok(true),
+            };
+            if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+                bail!("{msg}");
+            }
+            if let Some(text) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    result.content.push_str(text);
+                    on_delta(text);
+                }
+            }
+            if let Some(deltas) = v.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array) {
+                for d in deltas {
+                    let idx = d["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                    while calls.len() <= idx {
+                        calls.push(Default::default());
+                    }
+                    let c = &mut calls[idx];
+                    if let Some(id) = d["id"].as_str() {
+                        c.0 = id.to_string();
+                    }
+                    if let Some(name) = d.pointer("/function/name").and_then(Value::as_str) {
+                        c.1.push_str(name);
+                    }
+                    if let Some(args) = d.pointer("/function/arguments").and_then(Value::as_str) {
+                        c.2.push_str(args);
+                    }
+                }
+            }
+            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                let input = u["prompt_tokens"].as_u64().unwrap_or(0);
+                let output = u["completion_tokens"].as_u64().unwrap_or(0);
+                result.usage = Some(TokenUsage { input, output, total: input + output });
+            }
+            Ok(true)
+        })
+        .await?;
+
+        result.tool_calls = calls
+            .into_iter()
+            .filter(|c| !c.1.is_empty())
+            .map(|(id, name, args)| ToolCall {
+                id: if id.is_empty() { format!("call_{}", uuid::Uuid::new_v4().simple()) } else { id },
+                name,
+                input: serde_json::from_str(&args).unwrap_or(json!({})),
+                extra: None,
+            })
+            .collect();
+        Ok(result)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Google Gemini
+// ---------------------------------------------------------------------------
+
+pub struct GoogleProvider {
+    client: Client,
+    base_url: String,
+    api_key: String,
+}
+
+impl GoogleProvider {
+    fn content_json(m: &ChatMessage) -> Value {
+        let parts: Vec<Value> = m
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text(t) if t.trim().is_empty() => None,
+                Block::Text(t) => Some(json!({ "text": t })),
+                Block::ToolUse(c) => {
+                    let mut part = json!({ "functionCall": { "name": c.name, "args": c.input } });
+                    if let Some(sig) = c.extra.as_ref().and_then(|e| e.get("thoughtSignature")) {
+                        part["thoughtSignature"] = sig.clone();
+                    }
+                    Some(part)
+                }
+                Block::ToolResult(r) => Some(json!({
+                    "functionResponse": {
+                        "name": r.name,
+                        "response": if r.is_error { json!({ "error": r.content }) } else { json!({ "content": r.content }) },
+                    }
+                })),
+            })
+            .collect();
+        json!({ "role": if m.role == Role::User { "user" } else { "model" }, "parts": parts })
+    }
+}
+
+#[async_trait]
+impl AiProvider for GoogleProvider {
+    async fn list_models(&self) -> Result<Vec<Model>> {
+        let url = format!("{}/models?pageSize=1000", self.base_url);
+        let resp = send_checked(self.client.get(url).header("x-goog-api-key", &self.api_key)).await?;
+        let body: Value = resp.json().await?;
+        let models = body["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter(|m| {
+                        m["supportedGenerationMethods"]
+                            .as_array()
+                            .map(|a| a.iter().any(|x| x == "generateContent"))
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|m| {
+                        let id = m["name"].as_str()?.trim_start_matches("models/");
+                        let mut model = Model::new(id, m["displayName"].as_str());
+                        model.context_window = m["inputTokenLimit"].as_i64();
+                        model.max_output = m["outputTokenLimit"].as_i64();
+                        Some(model)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(models)
+    }
+
+    async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult> {
+        let contents: Vec<Value> = request.messages.iter().map(Self::content_json).collect();
+        let mut body = json!({
+            "contents": contents,
+            "generationConfig": { "maxOutputTokens": request.max_tokens },
+        });
+        if let Some(system) = &request.system {
+            body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
+        }
+        if let Some(t) = request.temperature {
+            body["generationConfig"]["temperature"] = json!(t);
+        }
+        if !request.tools.is_empty() {
+            body["tools"] = json!([{
+                "functionDeclarations": request.tools.iter().map(|t| json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "parametersJsonSchema": t.input_schema,
+                })).collect::<Vec<_>>()
+            }]);
+        }
+
+        let url = format!("{}/models/{}:streamGenerateContent?alt=sse", self.base_url, request.model);
+        let resp = send_checked(self.client.post(url).header("x-goog-api-key", &self.api_key).json(&body)).await?;
+        let limits = RateLimits::from_headers(resp.headers());
+
+        let mut result = ChatResult { limits, ..Default::default() };
+        read_sse(resp, |_event, data| {
+            let v: Value = match serde_json::from_str(data) {
+                Ok(v) => v,
+                Err(_) => return Ok(true),
+            };
+            if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+                bail!("Google: {msg}");
+            }
+            if let Some(parts) = v.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
+                for part in parts {
+                    if let Some(fc) = part.get("functionCall") {
+                        result.tool_calls.push(ToolCall {
+                            id: fc["id"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple())),
+                            name: fc["name"].as_str().unwrap_or_default().to_string(),
+                            input: fc.get("args").cloned().unwrap_or(json!({})),
+                            extra: part.get("thoughtSignature").map(|s| json!({ "thoughtSignature": s })),
+                        });
+                        continue;
+                    }
+                    // Las "thought" parts son razonamiento interno; no se muestran.
+                    if part["thought"].as_bool() == Some(true) {
+                        continue;
+                    }
+                    if let Some(text) = part["text"].as_str() {
+                        result.content.push_str(text);
+                        on_delta(text);
+                    }
+                }
+            }
+            if let Some(u) = v.get("usageMetadata") {
+                let input = u["promptTokenCount"].as_u64().unwrap_or(0);
+                let output = u["candidatesTokenCount"].as_u64().unwrap_or(0);
+                result.usage = Some(TokenUsage {
+                    input,
+                    output,
+                    total: u["totalTokenCount"].as_u64().unwrap_or(input + output),
+                });
+            }
+            Ok(true)
+        })
+        .await?;
+        Ok(result)
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Gestor de proveedores
+// ---------------------------------------------------------------------------
+
+pub struct ProviderManager {
+    pool: SqlitePool,
+    keyring: Arc<KeyringManager>,
+    http_client: Client,
+    cache: RwLock<HashMap<String, Arc<dyn AiProvider>>>,
+}
+
+fn row_to_provider(row: &sqlx::sqlite::SqliteRow) -> Result<Provider> {
+    let type_str: String = row.try_get("type")?;
+    Ok(Provider {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        r#type: ProviderType::parse(&type_str)?,
+        base_url: row.try_get("base_url")?,
+        default_model_id: row.try_get("default_model_id")?,
+        enabled: row.try_get::<Option<i64>, _>("enabled")?.unwrap_or(1) != 0,
+        config_json: row.try_get("config_json")?,
+        created_at: row.try_get::<Option<i64>, _>("created_at")?.unwrap_or(0) * 1000,
+        updated_at: row.try_get::<Option<i64>, _>("updated_at")?.unwrap_or(0) * 1000,
+    })
+}
+
+const PROVIDER_COLUMNS: &str =
+    "id, name, type, base_url, default_model_id, enabled, config_json, created_at, updated_at";
+
+impl ProviderManager {
+    pub fn new(pool: SqlitePool, keyring: Arc<KeyringManager>) -> Self {
+        let http_client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .build()
+            .expect("cliente HTTP");
+        Self { pool, keyring, http_client, cache: RwLock::new(HashMap::new()) }
+    }
+
+    /// Construye un proveedor a partir de su configuración (sin guardarlo).
+    pub fn build(&self, kind: ProviderType, api_key: Option<String>, base_url: Option<&str>) -> Result<Arc<dyn AiProvider>> {
+        let base_url = base_url
+            .map(trim_url)
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| kind.default_base_url().to_string());
+        if base_url.is_empty() {
+            bail!("Este proveedor necesita una Base URL");
+        }
+        // Ollama expone su API compatible con OpenAI bajo /v1.
+        let base_url = if kind == ProviderType::Ollama && !base_url.ends_with("/v1") {
+            format!("{base_url}/v1")
+        } else {
+            base_url
+        };
+        let api_key = api_key.filter(|k| !k.trim().is_empty());
+        if kind.requires_api_key() && api_key.is_none() {
+            bail!("Falta la API key");
+        }
+        let client = self.http_client.clone();
+        Ok(match kind {
+            ProviderType::Anthropic => Arc::new(AnthropicProvider { client, base_url, api_key: api_key.unwrap() }),
+            ProviderType::Google => Arc::new(GoogleProvider { client, base_url, api_key: api_key.unwrap() }),
+            ProviderType::OpenAI | ProviderType::OpenRouter | ProviderType::Ollama | ProviderType::Custom => {
+                Arc::new(OpenAiCompatProvider { client, base_url, api_key, kind })
+            }
+        })
+    }
+
+    pub async fn load_all(&self) -> Result<Vec<Provider>> {
+        let rows = sqlx::query(&format!("SELECT {PROVIDER_COLUMNS} FROM providers ORDER BY created_at"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_provider).collect()
+    }
+
+    pub async fn get_db(&self, id: &str) -> Result<Provider> {
+        let row = sqlx::query(&format!("SELECT {PROVIDER_COLUMNS} FROM providers WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("Proveedor no encontrado"))?;
+        row_to_provider(&row)
+    }
+
+    /// Devuelve el proveedor listo para usar, creándolo desde la base de datos si hace falta.
+    pub async fn get_provider(&self, id: &str) -> Result<Arc<dyn AiProvider>> {
+        if let Some(p) = self.cache.read().get(id) {
+            return Ok(p.clone());
+        }
+        let provider = self.get_db(id).await?;
+        if !provider.enabled {
+            bail!("El proveedor «{}» está desactivado", provider.name);
+        }
+        let api_key = self.keyring.get(id).await?;
+        let ai = self.build(provider.r#type, api_key, provider.base_url.as_deref())?;
+        self.cache.write().insert(id.to_string(), ai.clone());
+        Ok(ai)
+    }
+
+    pub async fn add(&self, new: NewProvider) -> Result<Provider> {
+        // Validar que la configuración sirve antes de guardar nada.
+        self.build(new.r#type, new.api_key.clone(), new.base_url.as_deref())?;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = chrono::Utc::now().timestamp();
+        if let Some(key) = new.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            self.keyring.store(&id, key).await?;
+        }
+        let base_url = new.base_url.as_deref().map(trim_url).filter(|u| !u.is_empty());
+
+        sqlx::query(
+            "INSERT INTO providers (id, name, type, base_url, default_model_id, enabled, config_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&new.name)
+        .bind(new.r#type.as_str())
+        .bind(&base_url)
+        .bind(&new.default_model_id)
+        .bind(&new.config_json)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_db(&id).await
+    }
+
+    pub async fn update(&self, id: &str, updates: ProviderUpdate) -> Result<Provider> {
+        let mut provider = self.get_db(id).await?;
+
+        if let Some(key) = updates.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            self.keyring.store(id, key).await?;
+        }
+        if let Some(name) = updates.name {
+            provider.name = name;
+        }
+        if let Some(base_url) = updates.base_url {
+            let url = trim_url(&base_url);
+            provider.base_url = if url.is_empty() { None } else { Some(url) };
+        }
+        if let Some(model) = updates.default_model_id {
+            provider.default_model_id = Some(model);
+        }
+        if let Some(enabled) = updates.enabled {
+            provider.enabled = enabled;
+        }
+        if let Some(cfg) = updates.config_json {
+            provider.config_json = Some(cfg);
+        }
+
+        sqlx::query(
+            "UPDATE providers SET name = ?, base_url = ?, default_model_id = ?, enabled = ?, config_json = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&provider.name)
+        .bind(&provider.base_url)
+        .bind(&provider.default_model_id)
+        .bind(provider.enabled as i64)
+        .bind(&provider.config_json)
+        .bind(chrono::Utc::now().timestamp())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+
+        self.cache.write().remove(id);
+        self.get_db(id).await
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<()> {
+        self.cache.write().remove(id);
+        self.keyring.delete(id).await?;
+        sqlx::query("DELETE FROM providers WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sse_blocks() {
+        let (event, data) = parse_sse_block("event: content_block_delta\ndata: {\"a\":1}\n\n").unwrap();
+        assert_eq!(event.as_deref(), Some("content_block_delta"));
+        assert_eq!(data, "{\"a\":1}");
+        assert!(parse_sse_block(": ping\n\n").is_none());
+    }
+
+    /// Servidor HTTP mínimo que responde siempre con `body` como SSE.
+    async fn mock_sse_server(body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let _ = sock.read(&mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            sock.write_all(head.as_bytes()).await.unwrap();
+            // Enviar en trozos pequeños para probar el búfer de SSE.
+            for chunk in body.as_bytes().chunks(7) {
+                sock.write_all(chunk).await.unwrap();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn manager() -> ProviderManager {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().connect_lazy("sqlite::memory:").unwrap();
+        ProviderManager::new(pool, Arc::new(KeyringManager::new()))
+    }
+
+    fn request() -> ChatRequest {
+        ChatRequest {
+            model: "m".into(),
+            system: Some("sé breve".into()),
+            messages: vec![ChatMessage::text(Role::User, "hola")],
+            max_tokens: 100,
+            temperature: None,
+            tools: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_streaming() {
+        let url = mock_sse_server(concat!(
+            "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\r\n\r\n",
+            "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"¡Hola\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" mundo!\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Anthropic, Some("k".into()), Some(&url)).unwrap();
+        let mut chunks = Vec::new();
+        let r = p.stream_chat(request(), &mut |t| chunks.push(t.to_string())).await.unwrap();
+        assert_eq!(r.content, "¡Hola mundo!");
+        assert_eq!(chunks.len(), 2);
+        let u = r.usage.unwrap();
+        assert_eq!((u.input, u.output, u.total), (12, 5, 17));
+    }
+
+    #[tokio::test]
+    async fn openai_compatible_streaming() {
+        let url = mock_sse_server(concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hola\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" 👋\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Custom, None, Some(&url)).unwrap();
+        let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+        assert_eq!(r.content, "Hola 👋");
+        assert_eq!(r.usage.unwrap().total, 5);
+    }
+
+    #[tokio::test]
+    async fn google_streaming() {
+        let url = mock_sse_server(concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hola\"}]}}]}\r\n\r\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" Gemini\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2,\"totalTokenCount\":6}}\r\n\r\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Google, Some("k".into()), Some(&url)).unwrap();
+        let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+        assert_eq!(r.content, "Hola Gemini");
+        assert_eq!(r.usage.unwrap().total, 6);
+    }
+
+    #[tokio::test]
+    async fn anthropic_tool_calls() {
+        let url = mock_sse_server(concat!(
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Busco.\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"web_search\",\"input\":{}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\": \\\"cli\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"ma\\\"}\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Anthropic, Some("k".into()), Some(&url)).unwrap();
+        let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+        assert_eq!(r.content, "Busco.");
+        assert_eq!(r.tool_calls.len(), 1);
+        assert_eq!(r.tool_calls[0].id, "toolu_1");
+        assert_eq!(r.tool_calls[0].input["query"], "clima");
+    }
+
+    #[tokio::test]
+    async fn openai_tool_calls() {
+        let url = mock_sse_server(concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"/tmp/a\\\"}\"}},{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Custom, None, Some(&url)).unwrap();
+        let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+        assert_eq!(r.tool_calls.len(), 2);
+        assert_eq!(r.tool_calls[0].input["path"], "/tmp/a");
+        assert_eq!(r.tool_calls[1].name, "web_search");
+    }
+
+    #[tokio::test]
+    async fn google_tool_calls() {
+        let url = mock_sse_server(concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"run_command\",\"args\":{\"command\":\"ls\"}},\"thoughtSignature\":\"sig\"}]}}]}\r\n\r\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Google, Some("k".into()), Some(&url)).unwrap();
+        let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+        assert_eq!(r.tool_calls[0].name, "run_command");
+        assert_eq!(r.tool_calls[0].input["command"], "ls");
+        // La firma se devuelve tal cual en el siguiente turno.
+        let msg = ChatMessage { role: Role::Assistant, blocks: vec![Block::ToolUse(r.tool_calls[0].clone())] };
+        assert_eq!(GoogleProvider::content_json(&msg)["parts"][0]["thoughtSignature"], "sig");
+    }
+
+    #[test]
+    fn tool_history_formats() {
+        let call = ToolCall { id: "c1".into(), name: "t".into(), input: json!({"a": 1}), extra: None };
+        let result = ToolResult { tool_call_id: "c1".into(), name: "t".into(), content: "ok".into(), is_error: false };
+        let mut req = request();
+        req.messages.push(ChatMessage { role: Role::Assistant, blocks: vec![Block::Text("voy".into()), Block::ToolUse(call)] });
+        req.messages.push(ChatMessage { role: Role::User, blocks: vec![Block::ToolResult(result)] });
+
+        let oa = OpenAiCompatProvider::messages_json(&req);
+        let roles: Vec<&str> = oa.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["system", "user", "assistant", "tool"]);
+        assert_eq!(oa[2]["tool_calls"][0]["function"]["arguments"], "{\"a\":1}");
+        assert_eq!(oa[3]["tool_call_id"], "c1");
+
+        let an = AnthropicProvider::message_json(&req.messages[2]);
+        assert_eq!(an["content"][0]["type"], "tool_result");
+        assert_eq!(an["content"][0]["tool_use_id"], "c1");
+    }
+
+    #[tokio::test]
+    async fn requires_key_and_url() {
+        let m = manager();
+        assert!(m.build(ProviderType::Anthropic, None, None).is_err());
+        assert!(m.build(ProviderType::Custom, None, None).is_err());
+        assert!(m.build(ProviderType::Ollama, None, None).is_ok());
+    }
+
+    #[test]
+    fn reads_rate_limit_headers() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut h = HeaderMap::new();
+        h.insert("anthropic-ratelimit-tokens-limit", HeaderValue::from_static("80000"));
+        h.insert("anthropic-ratelimit-tokens-remaining", HeaderValue::from_static("61500"));
+        h.insert("anthropic-ratelimit-tokens-reset", HeaderValue::from_static("2026-12-16T14:00:00Z"));
+        h.insert("anthropic-ratelimit-requests-remaining", HeaderValue::from_static("49"));
+        let l = RateLimits::from_headers(&h).unwrap();
+        assert_eq!(l.tokens.as_ref().unwrap().remaining, Some(61500));
+        assert_eq!(l.requests.unwrap().remaining, Some(49));
+
+        let mut h = HeaderMap::new();
+        h.insert("x-ratelimit-limit-tokens", HeaderValue::from_static("30000"));
+        h.insert("x-ratelimit-remaining-tokens", HeaderValue::from_static("29000"));
+        h.insert("x-ratelimit-reset-tokens", HeaderValue::from_static("2s"));
+        let l = RateLimits::from_headers(&h).unwrap();
+        assert_eq!(l.tokens.unwrap().limit, Some(30000));
+
+        assert!(RateLimits::from_headers(&HeaderMap::new()).is_none());
+    }
+
+    #[test]
+    fn provider_type_roundtrip() {
+        for t in ["anthropic", "openai", "google", "openrouter", "ollama", "custom"] {
+            assert_eq!(ProviderType::parse(t).unwrap().as_str(), t);
+            let json = serde_json::to_string(&ProviderType::parse(t).unwrap()).unwrap();
+            assert_eq!(json, format!("\"{t}\""));
+        }
+    }
+}

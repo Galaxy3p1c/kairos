@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+src-tauri/target/
+
+# Build outputs
+dist/
+build/
+*.dmg
+*.app
+*.msi
+*.exe
+*.AppImage
+*.deb
+*.rpm
+
+# Tauri
+src-tauri/target/
+src-tauri/*.dylib
+src-tauri/*.so
+src-tauri/*.dll
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing
+coverage/
+.nyc_output/
+
+# Misc
+*.pem
+.vercel
+.netlify
+# Generado por Tauri al compilar
+src-tauri/gen/
+
+# Ajustes locales de herramientas
+.claude/

@@ -1,0 +1,69 @@
+import { useEffect } from 'react'
+import { Loader2 } from 'lucide-react'
+import { useAppStore } from './stores/appStore'
+import { useProviders, useSettings } from './hooks'
+import { Sidebar } from './components/layout/Sidebar'
+import { ChatArea } from './components/chat/ChatArea'
+import { Composer } from './components/chat/Composer'
+import { Onboarding } from './pages/Onboarding'
+import { SettingsPage } from './pages/Settings'
+import { ConnectorsPage } from './pages/Connectors'
+import { SkillsPage } from './pages/Skills'
+import { ToastContainer } from './components/ui/Toast'
+
+function App() {
+  const { currentView, setCurrentView } = useAppStore()
+  // Carga proveedores y ajustes desde el backend al arrancar.
+  const { providers, isLoading } = useProviders()
+  useSettings()
+
+  // Sin proveedores guardados, mostrar el asistente de configuración.
+  useEffect(() => {
+    if (!isLoading && providers.length === 0 && (currentView === 'chat' || currentView === 'code')) {
+      setCurrentView('onboarding')
+    }
+  }, [isLoading, providers.length, currentView, setCurrentView])
+
+  const renderContent = () => {
+    if (isLoading) {
+      return (
+        <div className="flex h-full items-center justify-center text-text-muted">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+      )
+    }
+    switch (currentView) {
+      case 'onboarding':
+        return <Onboarding />
+      case 'settings':
+        return <SettingsPage />
+      default:
+        return (
+          <div className="flex h-full">
+            <Sidebar />
+            <main className="flex-1 flex flex-col overflow-hidden" style={{ marginLeft: 'var(--sidebar-width, 280px)' }}>
+              {currentView === 'connectors' ? (
+                <ConnectorsPage />
+              ) : currentView === 'skills' ? (
+                <SkillsPage />
+              ) : (
+                <>
+                  <ChatArea />
+                  <Composer />
+                </>
+              )}
+            </main>
+          </div>
+        )
+    }
+  }
+
+  return (
+    <>
+      <ToastContainer />
+      {renderContent()}
+    </>
+  )
+}
+
+export default App

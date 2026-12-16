@@ -1,0 +1,78 @@
+name: Publicar versión
+
+# Se ejecuta al subir una etiqueta vX.Y.Z (o a mano desde la pestaña Actions)
+# y deja los instaladores de macOS, Windows y Linux en GitHub Releases.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            rust_target: aarch64-apple-darwin
+          - platform: macos-latest
+            args: --target x86_64-apple-darwin
+            rust_target: x86_64-apple-darwin
+          - platform: windows-latest
+            args: ''
+            rust_target: ''
+          - platform: ubuntu-22.04
+            args: ''
+            rust_target: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias de Linux
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: Kairos ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseBody: |
+            ## Instalar
+
+            | Sistema | Archivo |
+            |---|---|
+            | macOS (Apple Silicon: M1, M2, M3…) | `Kairos_*_aarch64.dmg` |
+            | macOS (Intel) | `Kairos_*_x64.dmg` |
+            | Windows | `Kairos_*_x64-setup.exe` |
+            | Linux | `.AppImage` o `.deb` |
+
+            O con un solo comando: ver las instrucciones del [README](https://github.com/${{ github.repository }}#instalación).
+
+            > En macOS, la primera vez la app no está firmada: si dice «está dañada» o «no se puede abrir», ejecuta
+            > `xattr -cr /Applications/Kairos.app` en la Terminal.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

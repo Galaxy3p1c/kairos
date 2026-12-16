@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="km-g" x1="14" y1="86" x2="86" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00D4AA"/>
+      <stop offset="1" stop-color="#3B9EFF"/>
+    </linearGradient>
+  </defs>
+  <!-- Arco del tiempo: el círculo se abre justo donde ocurre el «momento» -->
+  <path d="M71.2 15.9A40 40 0 1 0 84.1 28.8" stroke="url(#km-g)" stroke-width="5" stroke-linecap="round" opacity=".45"/>
+  <!-- K -->
+  <path d="M36 29v42M41.5 50 62 31.5M41.5 50 64 70.5" stroke="url(#km-g)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- El instante -->
+  <circle cx="77.5" cy="22.5" r="6.5" fill="#7CF5D6"/>
+</svg>

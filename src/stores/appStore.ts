@@ -1,0 +1,358 @@
+import { create } from 'zustand'
+import { persist, createJSONStorage } from 'zustand/middleware'
+import type {
+  Provider,
+  Model,
+  Conversation,
+  Message,
+  Settings,
+  MCPSERVER,
+  ToolApprovalRequest,
+  Artifact,
+  Attachment,
+} from '../types'
+
+interface AppState {
+  // UI State
+  sidebarOpen: boolean
+  sidebarWidth: number
+  currentView: AppView
+  /** Pestaña con la que se abre Configuración. */
+  settingsTab: string
+  activeConversationId: string | null
+  quickWindowOpen: boolean
+
+  // Providers & Models
+  providers: Provider[]
+  models: Model[]
+  selectedProviderId: string | null
+  selectedModelId: string | null
+
+  // Conversations & Messages
+  conversations: Conversation[]
+  messages: Record<string, Message[]>
+  isStreaming: boolean
+  streamingMessageId: string | null
+  /** Herramienta que espera el permiso del usuario. */
+  toolApproval: ToolApprovalRequest | null
+  /** Llamadas a herramientas que se están ejecutando ahora. */
+  runningToolIds: string[]
+
+  // MCP
+  mcpServers: MCPSERVER[]
+
+  // Artifacts & Attachments
+  artifacts: Record<string, Artifact[]>
+  attachments: Record<string, Attachment[]>
+
+  // Settings
+  settings: Settings
+
+  // Actions
+  setSidebarOpen: (open: boolean) => void
+  toggleSidebar: () => void
+  setSidebarWidth: (width: number) => void
+  setCurrentView: (view: AppView) => void
+  openSettings: (tab?: string) => void
+  setActiveConversation: (id: string | null) => void
+  setQuickWindowOpen: (open: boolean) => void
+
+  // Providers
+  setProviders: (providers: Provider[]) => void
+  addProvider: (provider: Provider) => void
+  updateProvider: (id: string, updates: Partial<Provider>) => void
+  removeProvider: (id: string) => void
+  setSelectedProvider: (id: string | null) => void
+  setModels: (models: Model[]) => void
+  setSelectedModel: (id: string | null) => void
+
+  // Conversations
+  setConversations: (conversations: Conversation[]) => void
+  addConversation: (conversation: Conversation) => void
+  updateConversation: (id: string, updates: Partial<Conversation>) => void
+  removeConversation: (id: string) => void
+  archiveConversation: (id: string) => void
+
+  // Messages
+  setMessages: (conversationId: string, messages: Message[]) => void
+  addMessage: (conversationId: string, message: Message) => void
+  updateMessage: (conversationId: string, messageId: string, updates: Partial<Message>) => void
+  removeMessage: (conversationId: string, messageId: string) => void
+  setStreaming: (streaming: boolean, messageId?: string) => void
+  setToolApproval: (request: ToolApprovalRequest | null) => void
+  setToolRunning: (toolCallId: string, running: boolean) => void
+
+  // MCP
+  setMCPServers: (servers: MCPSERVER[]) => void
+  addMCPServer: (server: MCPSERVER) => void
+  updateMCPServer: (id: string, updates: Partial<MCPSERVER>) => void
+  removeMCPServer: (id: string) => void
+
+  // Artifacts
+  addArtifact: (artifact: Artifact) => void
+  updateArtifact: (id: string, updates: Partial<Artifact>) => void
+  removeArtifact: (conversationId: string, artifactId: string) => void
+
+  // Attachments
+  addAttachment: (messageId: string, attachment: Attachment) => void
+  removeAttachment: (messageId: string, attachmentId: string) => void
+
+  // Settings
+  setSettings: (settings: Settings) => void
+  updateSettings: (updates: Partial<Settings>) => void
+
+  // Reset
+  reset: () => void
+}
+
+const defaultSettings: Settings = {
+  theme: 'dark',
+  accentColor: '#00d4aa',
+  language: 'es',
+  autoUpdate: true,
+  startMinimized: false,
+  showLineNumbers: true,
+  wordWrap: true,
+  fontSize: 15,
+  compactMode: false,
+  toolPermission: 'ask',
+  webTools: true,
+  fileTools: true,
+  commandTools: true,
+  toolFolders: [],
+  monthlyTokenLimit: 0,
+  disabledSkills: [],
+  userName: '',
+  userAvatar: '',
+  userColor: '#00d4aa',
+  userAbout: '',
+  userInstructions: '',
+}
+
+export type AppView = 'chat' | 'code' | 'connectors' | 'skills' | 'settings' | 'onboarding'
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+      // UI State
+      sidebarOpen: true,
+      sidebarWidth: 280,
+      currentView: 'chat',
+      settingsTab: 'general',
+      activeConversationId: null,
+      quickWindowOpen: false,
+
+      // Providers & Models
+      providers: [],
+      models: [],
+      selectedProviderId: null,
+      selectedModelId: null,
+
+      // Conversations & Messages
+      conversations: [],
+      messages: {},
+      isStreaming: false,
+      streamingMessageId: null,
+      toolApproval: null,
+      runningToolIds: [],
+
+      // MCP
+      mcpServers: [],
+
+      // Artifacts & Attachments
+      artifacts: {},
+      attachments: {},
+
+      // Settings
+      settings: defaultSettings,
+
+      // Actions
+      setSidebarOpen: (open) => set({ sidebarOpen: open }),
+      toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
+      setSidebarWidth: (width) => set({ sidebarWidth: width }),
+      setCurrentView: (view) => set({ currentView: view }),
+      openSettings: (tab = 'general') => set({ currentView: 'settings', settingsTab: tab }),
+      setActiveConversation: (id) => set({ activeConversationId: id }),
+      setQuickWindowOpen: (open) => set({ quickWindowOpen: open }),
+
+      // Providers
+      setProviders: (providers) => set({ providers }),
+      addProvider: (provider) => set((state) => ({ providers: [...state.providers, provider] })),
+      updateProvider: (id, updates) =>
+        set((state) => ({
+          providers: state.providers.map((p) => (p.id === id ? { ...p, ...updates } : p)),
+        })),
+      removeProvider: (id) =>
+        set((state) => ({
+          providers: state.providers.filter((p) => p.id !== id),
+          selectedProviderId: state.selectedProviderId === id ? null : state.selectedProviderId,
+        })),
+      setSelectedProvider: (id) => set({ selectedProviderId: id }),
+      setModels: (models) => set({ models }),
+      setSelectedModel: (id) => set({ selectedModelId: id }),
+
+      // Conversations
+      setConversations: (conversations) => set({ conversations }),
+      addConversation: (conversation) =>
+        set((state) => ({ conversations: [conversation, ...state.conversations] })),
+      updateConversation: (id, updates) =>
+        set((state) => ({
+          conversations: state.conversations.map((c) =>
+            c.id === id ? { ...c, ...updates, updatedAt: Date.now() } : c
+          ),
+        })),
+      removeConversation: (id) =>
+        set((state) => ({
+          conversations: state.conversations.filter((c) => c.id !== id),
+          messages: Object.fromEntries(
+            Object.entries(state.messages).filter(([key]) => key !== id)
+          ),
+          artifacts: Object.fromEntries(
+            Object.entries(state.artifacts).filter(([key]) => key !== id)
+          ),
+          activeConversationId: state.activeConversationId === id ? null : state.activeConversationId,
+        })),
+      archiveConversation: (id) =>
+        set((state) => ({
+          conversations: state.conversations.map((c) =>
+            c.id === id ? { ...c, archivedAt: Date.now() } : c
+          ),
+        })),
+
+      // Messages
+      setMessages: (conversationId, messages) =>
+        set((state) => ({
+          messages: { ...state.messages, [conversationId]: messages },
+        })),
+      addMessage: (conversationId, message) =>
+        set((state) => ({
+          messages: {
+            ...state.messages,
+            [conversationId]: [...(state.messages[conversationId] || []), message],
+          },
+        })),
+      updateMessage: (conversationId, messageId, updates) =>
+        set((state) => ({
+          messages: {
+            ...state.messages,
+            [conversationId]: (state.messages[conversationId] || []).map((m) =>
+              m.id === messageId ? { ...m, ...updates } : m
+            ),
+          },
+        })),
+      removeMessage: (conversationId, messageId) =>
+        set((state) => ({
+          messages: {
+            ...state.messages,
+            [conversationId]: (state.messages[conversationId] || []).filter((m) => m.id !== messageId),
+          },
+        })),
+      setStreaming: (streaming, messageId) =>
+        set(streaming
+          ? { isStreaming: true, streamingMessageId: messageId || null }
+          : { isStreaming: false, streamingMessageId: null, toolApproval: null, runningToolIds: [] }),
+      setToolApproval: (request) => set({ toolApproval: request }),
+      setToolRunning: (toolCallId, running) =>
+        set((state) => ({
+          runningToolIds: running
+            ? [...state.runningToolIds, toolCallId]
+            : state.runningToolIds.filter((id) => id !== toolCallId),
+        })),
+
+      // MCP
+      setMCPServers: (servers) => set({ mcpServers: servers }),
+      addMCPServer: (server) => set((state) => ({ mcpServers: [...state.mcpServers, server] })),
+      updateMCPServer: (id, updates) =>
+        set((state) => ({
+          mcpServers: state.mcpServers.map((s) => (s.id === id ? { ...s, ...updates } : s)),
+        })),
+      removeMCPServer: (id) =>
+        set((state) => ({ mcpServers: state.mcpServers.filter((s) => s.id !== id) })),
+
+      // Artifacts
+      addArtifact: (artifact) =>
+        set((state) => ({
+          artifacts: {
+            ...state.artifacts,
+            [artifact.conversationId]: [...(state.artifacts[artifact.conversationId] || []), artifact],
+          },
+        })),
+      updateArtifact: (id, updates) =>
+        set((state) => ({
+          artifacts: Object.fromEntries(
+            Object.entries(state.artifacts).map(([convId, artifacts]) => [
+              convId,
+              artifacts.map((a) => (a.id === id ? { ...a, ...updates } : a)),
+            ])
+          ),
+        })),
+      removeArtifact: (conversationId, artifactId) =>
+        set((state) => ({
+          artifacts: {
+            ...state.artifacts,
+            [conversationId]: (state.artifacts[conversationId] || []).filter((a) => a.id !== artifactId),
+          },
+        })),
+
+      // Attachments
+      addAttachment: (messageId, attachment) =>
+        set((state) => ({
+          attachments: {
+            ...state.attachments,
+            [messageId]: [...(state.attachments[messageId] || []), attachment],
+          },
+        })),
+      removeAttachment: (messageId, attachmentId) =>
+        set((state) => ({
+          attachments: {
+            ...state.attachments,
+            [messageId]: (state.attachments[messageId] || []).filter((a) => a.id !== attachmentId),
+          },
+        })),
+
+      // Settings
+      setSettings: (settings) => set({ settings }),
+      updateSettings: (updates) =>
+        set((state) => ({ settings: { ...state.settings, ...updates } })),
+
+      // Reset
+      reset: () => set({
+        sidebarOpen: true,
+        sidebarWidth: 280,
+        currentView: 'chat',
+        activeConversationId: null,
+        quickWindowOpen: false,
+        providers: [],
+        models: [],
+        selectedProviderId: null,
+        selectedModelId: null,
+        conversations: [],
+        messages: {},
+        isStreaming: false,
+        streamingMessageId: null,
+        toolApproval: null,
+        runningToolIds: [],
+        mcpServers: [],
+        artifacts: {},
+        attachments: {},
+        settings: defaultSettings,
+      }),
+    }),
+    {
+      name: 'nexus-app-storage',
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({
+        sidebarOpen: state.sidebarOpen,
+        sidebarWidth: state.sidebarWidth,
+        selectedProviderId: state.selectedProviderId,
+        selectedModelId: state.selectedModelId,
+        settings: state.settings,
+      }),
+      // Los ajustes guardados de versiones anteriores no traen los campos nuevos.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>
+        return { ...current, ...p, settings: { ...current.settings, ...(p.settings ?? {}) } }
+      },
+    }
+  )
+)
