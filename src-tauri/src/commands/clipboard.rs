@@ -1,6 +1,5 @@
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use std::sync::Arc;
 
 #[tauri::command]
 pub async fn write_text(

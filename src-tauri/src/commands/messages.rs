@@ -61,6 +61,10 @@ enum StreamEvent {
     },
     /// Resultados de una ronda de herramientas (ya guardados).
     Tool { message: Message },
+    /// Autocompact: se está resumiendo la conversación antes de enviar.
+    Compacting,
+    /// Resumen guardado (va antes del mensaje del usuario).
+    Compacted { message: Message },
     Done { message: Message },
     Error { error: String },
 }
@@ -108,9 +112,11 @@ async fn prepare(
 
     let user_msg = insert_message(state, conversation_id, "user", &message.content, None, None, None).await?;
 
+    // Solo lo posterior al último resumen (/compact): lo anterior ya está resumido en él.
     let rows = sqlx::query(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ? AND role IN ('user', 'assistant', 'tool')
-         ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND role IN ('user', 'assistant', 'tool', 'summary')
+         AND rowid >= {SINCE_SUMMARY}
+         ORDER BY created_at DESC, rowid DESC LIMIT ?2"
     ))
     .bind(conversation_id)
     .bind(HISTORY_LIMIT)
@@ -167,6 +173,13 @@ fn build_history(history: &[Message]) -> Vec<ChatMessage> {
     while i < history.len() {
         let m = &history[i];
         match m.role.as_str() {
+            "summary" => push_merged(
+                &mut out,
+                ChatMessage::text(
+                    Role::User,
+                    format!("[Resumen de la parte anterior de esta conversación, que se compactó para ahorrar contexto]\n\n{}", m.content),
+                ),
+            ),
             "user" => {
                 if !m.content.trim().is_empty() {
                     push_merged(&mut out, ChatMessage::text(Role::User, m.content.clone()));
@@ -376,6 +389,264 @@ sin que el usuario lo pida expresamente. Al terminar, resume qué cambiaste y c�
 
 /// Instrucciones de sistema que se añaden cuando hay herramientas disponibles.
 /// Lo que el usuario ha contado de sí mismo en su perfil.
+/// Rowid del último resumen de la conversación (?1), o 0 si no hay.
+const SINCE_SUMMARY: &str =
+    "COALESCE((SELECT MAX(rowid) FROM messages WHERE conversation_id = ?1 AND role = 'summary'), 0)";
+
+/// Archivos de instrucciones del proyecto, como CLAUDE.md en Claude Code.
+pub const MEMORY_FILES: [&str; 4] = ["KAIROS.md", "CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md"];
+const MAX_MEMORY_BYTES: usize = 40_000;
+
+/// Primer archivo de instrucciones que exista en la carpeta del proyecto.
+pub fn project_memory(ws: &std::path::Path) -> Option<(&'static str, String)> {
+    MEMORY_FILES.iter().find_map(|name| {
+        let text = std::fs::read_to_string(ws.join(name)).ok()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let mut cut: String = text.chars().take(MAX_MEMORY_BYTES).collect();
+        if cut.len() < text.len() {
+            cut.push_str("\n…(recortado)");
+        }
+        Some((*name, cut))
+    })
+}
+
+/// Estilos de respuesta, como en la app de Claude.
+fn style_note(style: &str) -> Option<&'static str> {
+    Some(match style {
+        "conciso" => "Estilo de respuesta: conciso. Ve al grano, con frases cortas y sin introducciones ni resúmenes finales; usa listas solo si ayudan.",
+        "explicativo" => "Estilo de respuesta: explicativo. Explica paso a paso y el porqué de cada cosa, con ejemplos, como un buen profesor.",
+        "formal" => "Estilo de respuesta: formal. Usa un tono profesional y cuidado, bien estructurado, sin coloquialismos ni emojis.",
+        _ => return None,
+    })
+}
+
+/// Tamaño de contexto aproximado de un modelo (en tokens) cuando el proveedor no lo dice.
+pub fn context_window(model: &str) -> u64 {
+    let m = model.to_ascii_lowercase();
+    if m.contains("gemini") {
+        1_000_000
+    } else if m.contains("claude") {
+        200_000
+    } else if m.contains("gpt-4.1") || m.contains("gpt-5") {
+        400_000
+    } else if m.contains("gpt-4o") || m.contains("o1") || m.contains("o3") || m.contains("o4") {
+        128_000
+    } else if m.contains("llama") || m.contains("mistral") || m.contains("qwen") || m.contains("deepseek") {
+        64_000
+    } else {
+        128_000
+    }
+}
+
+/// Se compacta solo al llegar a este porcentaje del contexto.
+pub const AUTOCOMPACT_AT: f64 = 0.8;
+
+/// Datos del contexto de una conversación: tokens de la última petición y tamaño del modelo.
+pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<(u64, u64, String), String> {
+    let model: String = sqlx::query_scalar("SELECT model_id FROM conversations WHERE id = ?")
+        .bind(conversation_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Conversación no encontrada")?;
+    let tokens: Option<String> = sqlx::query_scalar(&format!(
+        "SELECT tokens_json FROM messages WHERE conversation_id = ?1 AND role = 'assistant' AND tokens_json IS NOT NULL
+         AND rowid > {SINCE_SUMMARY} ORDER BY rowid DESC LIMIT 1"
+    ))
+    .bind(conversation_id)
+    .fetch_optional(state.db.pool())
+    .await
+    .map_err(|e| e.to_string())?;
+    let used = tokens
+        .and_then(|t| serde_json::from_str::<crate::providers::TokenUsage>(&t).ok())
+        .map(|u| u.input + u.output)
+        .unwrap_or(0);
+    Ok((used, context_window(&model), model))
+}
+
+async fn needs_autocompact(state: &AppState, conversation_id: &str) -> bool {
+    if !settings::load(state).await.map(|s| s.auto_compact).unwrap_or(true) {
+        return false;
+    }
+    match context_usage(state, conversation_id).await {
+        Ok((used, window, _)) => used as f64 >= window as f64 * AUTOCOMPACT_AT,
+        Err(_) => false,
+    }
+}
+
+const COMPACT_PROMPT: &str = "Vas a compactar una conversación entre un usuario y Kairos (un asistente de IA) para que pueda continuar \
+con menos contexto. Escribe un resumen completo en el idioma de la conversación que permita seguir trabajando sin perder nada importante:\n\
+- El objetivo del usuario y sus peticiones (con sus palabras cuando importen).\n\
+- Decisiones tomadas, datos, nombres, cifras y preferencias que haya expresado.\n\
+- Lo que se hizo: archivos leídos o cambiados (con rutas), comandos ejecutados y sus resultados relevantes, errores y cómo se resolvieron.\n\
+- El estado actual y lo que queda pendiente o el siguiente paso.\n\
+Incluye fragmentos de código solo si son necesarios para continuar. No saludes ni comentes el resumen: escribe solo el resumen.";
+
+/// Transcripción en texto de los mensajes (los resultados largos de herramientas se recortan).
+fn transcript(history: &[Message]) -> String {
+    let cut = |s: &str, n: usize| -> String {
+        if s.chars().count() <= n {
+            s.to_string()
+        } else {
+            format!("{}… (recortado)", s.chars().take(n).collect::<String>())
+        }
+    };
+    let mut out = String::new();
+    for m in history {
+        match m.role.as_str() {
+            "summary" => out.push_str(&format!("[Resumen anterior]\n{}\n\n", m.content)),
+            "user" => out.push_str(&format!("Usuario: {}\n\n", m.content)),
+            "assistant" => {
+                if !m.content.trim().is_empty() {
+                    out.push_str(&format!("Kairos: {}\n\n", m.content));
+                }
+                for c in m.tool_calls.iter().flatten() {
+                    out.push_str(&format!("Kairos usa la herramienta {} con {}\n", c.name, cut(&c.input.to_string(), 600)));
+                }
+            }
+            "tool" => {
+                for r in m.tool_results.iter().flatten() {
+                    let tag = if r.is_error { "error" } else { "resultado" };
+                    out.push_str(&format!("[{tag} de {}]: {}\n", r.name, cut(&r.content, 1500)));
+                }
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Resume la conversación desde el último resumen y guarda el nuevo como mensaje «summary».
+pub async fn compact_internal(state: &AppState, conversation_id: &str, instructions: Option<&str>) -> Result<Message, String> {
+    let conv = sqlx::query("SELECT provider_id, model_id FROM conversations WHERE id = ?")
+        .bind(conversation_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Conversación no encontrada")?;
+    let provider_id: String = conv.get("provider_id");
+    let model: String = conv.get("model_id");
+
+    let rows = sqlx::query(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 AND role IN ('user', 'assistant', 'tool', 'summary')
+         AND rowid >= {SINCE_SUMMARY} ORDER BY created_at, rowid"
+    ))
+    .bind(conversation_id)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| e.to_string())?;
+    let history: Vec<Message> = rows.iter().filter_map(|r| row_to_message(r).ok()).collect();
+    if history.iter().filter(|m| m.role == "user").count() == 0 {
+        return Err("Todavía no hay nada que compactar".into());
+    }
+
+    // Si la transcripción no cabe, se conserva el final (lo más reciente).
+    let mut text = transcript(&history);
+    let budget = (context_window(&model) as usize).saturating_mul(3).min(1_500_000);
+    if text.len() > budget {
+        let start = text.len() - budget;
+        let start = (start..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(start);
+        text = format!("(…principio omitido…)\n{}", &text[start..]);
+    }
+    let mut ask = format!("Conversación a compactar:\n\n{text}");
+    if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        ask.push_str(&format!("\n\nInstrucciones del usuario para el resumen: {extra}"));
+    }
+
+    let provider = state.providers.get_provider(&provider_id).await.map_err(|e| e.to_string())?;
+    let request = ChatRequest {
+        model,
+        system: Some(COMPACT_PROMPT.into()),
+        messages: vec![ChatMessage::text(Role::User, ask)],
+        max_tokens: MAX_TOKENS,
+        temperature: None,
+        tools: vec![],
+    };
+    let result = provider.stream_chat(request, &mut |_| {}).await.map_err(|e| format!("No se pudo compactar: {e}"))?;
+    if result.content.trim().is_empty() {
+        return Err("El modelo devolvió un resumen vacío".into());
+    }
+    insert_message(state, conversation_id, "summary", result.content.trim(), Some(&result), None, None).await
+}
+
+/// /compact: resume la conversación para seguir con menos contexto.
+#[tauri::command]
+pub async fn compact_conversation(
+    state: State<'_, Arc<AppState>>,
+    conversation_id: String,
+    instructions: Option<String>,
+) -> Result<Message, String> {
+    let msg = compact_internal(&state, &conversation_id, instructions.as_deref()).await?;
+    finish(&state, &conversation_id, None).await?;
+    Ok(msg)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextInfo {
+    /// Tokens que ocupó la última petición (entrada + salida).
+    pub used: u64,
+    pub window: u64,
+    pub model: String,
+    pub auto_compact: bool,
+    pub autocompact_at: f64,
+    /// Archivo de instrucciones del proyecto que se está usando (KAIROS.md, CLAUDE.md…).
+    pub memory_file: Option<String>,
+}
+
+const MEMORY_TEMPLATE: &str = "# Instrucciones para Kairos\n\n\
+Kairos lee este archivo en cada conversación de este proyecto (como CLAUDE.md en Claude Code).\n\n\
+## El proyecto\n- \n\n## Cómo trabajar\n- \n\n## Comandos útiles\n- \n";
+
+/// /memory: abre el archivo de instrucciones del proyecto (y lo crea si no existe).
+#[tauri::command]
+pub async fn open_project_memory(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    conversation_id: String,
+) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let ws: Option<String> = sqlx::query_scalar("SELECT workspace FROM conversations WHERE id = ?")
+        .bind(&conversation_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let ws = ws.ok_or("Esta conversación no tiene proyecto: elige una carpeta con /proyecto")?;
+    let dir = std::path::Path::new(&ws);
+    let path = MEMORY_FILES
+        .iter()
+        .map(|f| dir.join(f))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| dir.join("KAIROS.md"));
+    if !path.exists() {
+        std::fs::write(&path, MEMORY_TEMPLATE).map_err(|e| format!("No se pudo crear {}: {e}", path.display()))?;
+    }
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// /context: cuánto contexto se está usando.
+#[tauri::command]
+pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_id: String) -> Result<ContextInfo, String> {
+    let (used, window, model) = context_usage(&state, &conversation_id).await?;
+    let ws: Option<String> = sqlx::query_scalar("SELECT workspace FROM conversations WHERE id = ?")
+        .bind(&conversation_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let memory_file = ws.and_then(|w| project_memory(std::path::Path::new(&w)).map(|(f, _)| f.to_string()));
+    let auto_compact = settings::load(&state).await.map(|s| s.auto_compact).unwrap_or(true);
+    Ok(ContextInfo { used, window, model, auto_compact, autocompact_at: AUTOCOMPACT_AT, memory_file })
+}
+
 fn profile_note(settings: &Settings) -> Option<String> {
     let mut parts = Vec::new();
     let name = settings.user_name.trim();
@@ -455,6 +726,15 @@ pub async fn stream_message(
     let emit = |ev: StreamEvent| {
         let _ = app.emit(&channel, ev);
     };
+
+    // Autocompact: si la última petición ya ocupaba casi todo el contexto, se resume antes de seguir.
+    if message.replace_from.is_none() && needs_autocompact(&state, &conversation_id).await {
+        emit(StreamEvent::Compacting);
+        match compact_internal(&state, &conversation_id, None).await {
+            Ok(summary) => emit(StreamEvent::Compacted { message: summary }),
+            Err(e) => tracing::warn!("No se pudo autocompactar: {e}"),
+        }
+    }
 
     let (prepared, user_msg) = prepare(&state, &conversation_id, &message).await?;
     emit(StreamEvent::User { message: user_msg });
@@ -546,6 +826,24 @@ async fn run_turn(
         request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
             Some(s) => format!("{s}\n\n{note}"),
             None => note,
+        });
+    }
+
+    if let Some(ws) = &prepared.workspace {
+        if let Some((file, text)) = project_memory(std::path::Path::new(ws)) {
+            let note = format!(
+                "Instrucciones del proyecto (archivo {file} de la carpeta del proyecto; síguelas):\n\n{text}"
+            );
+            request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
+                Some(s) => format!("{s}\n\n{note}"),
+                None => note,
+            });
+        }
+    }
+    if let Some(style) = style_note(&settings.response_style) {
+        request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
+            Some(s) => format!("{s}\n\n{style}"),
+            None => style.to_string(),
         });
     }
 
@@ -758,6 +1056,57 @@ mod tests {
             }),
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn summary_becomes_context_and_memory_is_read() {
+        let h = vec![msg("summary", "Hablábamos de pan", None, None), msg("user", "¿y la masa madre?", None, None)];
+        let out = build_history(&h);
+        assert_eq!(out.len(), 1, "el resumen se une al mensaje del usuario");
+        let text = format!("{:?}", out[0].blocks);
+        assert!(text.contains("Hablábamos de pan") && text.contains("masa madre"));
+
+        let dir = std::env::temp_dir().join(format!("kairos-mem-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        assert!(project_memory(&dir).is_none());
+        std::fs::write(dir.join(".claude/CLAUDE.md"), "usa pnpm").unwrap();
+        assert_eq!(project_memory(&dir).unwrap().0, ".claude/CLAUDE.md");
+        std::fs::write(dir.join("KAIROS.md"), "  ").unwrap(); // vacío: se ignora
+        std::fs::write(dir.join("CLAUDE.md"), "tests con cargo").unwrap();
+        assert_eq!(project_memory(&dir).unwrap(), ("CLAUDE.md", "tests con cargo".into()));
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert!(context_window("claude-sonnet-5-5") >= 200_000);
+        assert!(context_window("gemini-2.5-pro") >= 1_000_000);
+        assert!(style_note("conciso").is_some() && style_note("normal").is_none());
+    }
+
+    #[tokio::test]
+    async fn history_starts_at_last_summary() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE messages (conversation_id TEXT, role TEXT, content TEXT)").execute(&pool).await.unwrap();
+        for (c, role, content) in [
+            ("a", "user", "viejo"), ("a", "summary", "r1"), ("b", "user", "otra conv"),
+            ("a", "user", "medio"), ("a", "summary", "r2"), ("a", "user", "nuevo"),
+        ] {
+            sqlx::query("INSERT INTO messages VALUES (?, ?, ?)").bind(c).bind(role).bind(content).execute(&pool).await.unwrap();
+        }
+        let got: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT content FROM messages WHERE conversation_id = ?1 AND rowid >= {SINCE_SUMMARY} ORDER BY rowid"
+        ))
+        .bind("a")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(got, ["r2", "nuevo"]);
+        let all: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT content FROM messages WHERE conversation_id = ?1 AND rowid >= {SINCE_SUMMARY} ORDER BY rowid"
+        ))
+        .bind("b")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(all, ["otra conv"], "sin resumen se usa todo");
     }
 
     #[test]

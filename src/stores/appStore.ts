@@ -136,6 +136,8 @@ const defaultSettings: Settings = {
   chatWidth: 'normal',
   promptTemplates: [],
   notifyOnDone: true,
+  autoCompact: true,
+  responseStyle: 'normal',
 }
 
 export type AppView = 'chat' | 'code' | 'connectors' | 'skills' | 'settings' | 'onboarding'

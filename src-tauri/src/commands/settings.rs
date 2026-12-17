@@ -44,6 +44,10 @@ pub struct Settings {
     pub prompt_templates: Vec<Value>,
     /// Avisar con una notificación del sistema cuando termine una respuesta y Kairos no esté delante.
     pub notify_on_done: bool,
+    /// Compactar la conversación sola al acercarse al límite de contexto.
+    pub auto_compact: bool,
+    /// Estilo de respuesta: "normal", "conciso", "explicativo" o "formal".
+    pub response_style: String,
 }
 
 impl Default for Settings {
@@ -73,11 +77,15 @@ impl Default for Settings {
             chat_width: "normal".into(),
             prompt_templates: vec![],
             notify_on_done: true,
+            auto_compact: true,
+            response_style: "normal".into(),
         }
     }
 }
 
-const KEYS: [&str; 24] = [
+const KEYS: [&str; 26] = [
+    "autoCompact",
+    "responseStyle",
     "chatWidth",
     "promptTemplates",
     "notifyOnDone",

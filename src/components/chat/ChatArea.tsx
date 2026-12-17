@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { cn, formatRelativeTime } from '../../utils/helpers'
-import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2 } from 'lucide-react'
+import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { startNewConversation, folderName } from '../../utils/newConversation'
 import { WelcomeIllustration } from '../brand/Illustrations'
@@ -22,7 +22,7 @@ interface MessageProps {
   message: {
     id: string
     conversationId: string
-    role: 'user' | 'assistant' | 'system' | 'tool'
+    role: 'user' | 'assistant' | 'system' | 'tool' | 'summary'
     content: string
     toolCalls?: ToolCall[]
     toolResults?: ToolResult[]
@@ -86,6 +86,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
     assistant: 'bg-surface-elevated border-border',
     system: 'bg-warning/10 border-warning/20',
     tool: 'bg-text-muted/10 border-text-muted/20',
+    summary: 'bg-text-muted/10 border-text-muted/20',
   }
 
   const roleLabels = {
@@ -93,6 +94,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
     assistant: 'Kairos',
     system: 'Sistema',
     tool: 'Herramienta',
+    summary: 'Resumen',
   }
 
   useEffect(() => {
@@ -320,6 +322,33 @@ function ToolResults({ results }: { results: ToolResult[] }) {
 
 
 /** Chat Area principal */
+/** Separador que marca dónde se compactó la conversación; se despliega para ver el resumen. */
+function CompactSummary({ content }: { content: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="py-2">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center gap-3 text-xs text-text-muted hover:text-text transition-colors group"
+        aria-expanded={open}
+      >
+        <span className="flex-1 h-px bg-border" />
+        <span className="flex items-center gap-1.5 px-2">
+          <Archive className="h-3.5 w-3.5" />
+          Conversación compactada · Kairos sigue a partir del resumen
+          <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')} />
+        </span>
+        <span className="flex-1 h-px bg-border" />
+      </button>
+      {open && (
+        <div className="mt-3 rounded-lg border border-border bg-surface-elevated p-4 prose prose-sm max-w-none animate-in">
+          <MarkdownRenderer content={content} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ChatArea() {
   const {
     activeConversationId,
@@ -435,7 +464,9 @@ export function ChatArea() {
     >
       <div className="flex-1 overflow-y-auto p-4" style={{ scrollBehavior: 'smooth' }}>
        <div className="mx-auto space-y-4" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
-        {visibleMessages.map((message, i) => (
+        {visibleMessages.map((message, i) => message.role === 'summary' ? (
+          <CompactSummary key={message.id} content={message.content} />
+        ) : (
           <Message
             key={message.id}
             message={message}

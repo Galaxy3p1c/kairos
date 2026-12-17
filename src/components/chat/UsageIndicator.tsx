@@ -128,6 +128,11 @@ function ProviderSection({ usage }: { usage: ProviderUsage }) {
 /** Indicador compacto de lo que queda + panel con el detalle. */
 export function UsageIndicator({ conversationId, providerId }: { conversationId?: string | null; providerId?: string | null }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    const show = () => setOpen(true)
+    window.addEventListener('kairos:open-usage', show)
+    return () => window.removeEventListener('kairos:open-usage', show)
+  }, [])
   const ref = useRef<HTMLDivElement>(null)
   const { settings, updateSettings } = useSettings()
   const { data } = useQuery({

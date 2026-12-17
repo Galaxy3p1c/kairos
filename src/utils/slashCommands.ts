@@ -2,15 +2,15 @@ import type { LucideIcon } from 'lucide-react'
 import {
   Plus, Cpu, FolderOpen, Pencil, Pin, FileDown, Printer, Trash2, BookText, Settings, UserRound,
   KeyRound, Wrench, Keyboard, Plug, Sparkles, Palette, ShieldCheck, Columns3, Type, Bell, Download,
-  RefreshCw,
+  RefreshCw, Archive, Gauge, FileText, Search, ScanSearch, Feather, Wand2,
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import { useToastStore } from '../components/ui/Toast'
 import { queryClient } from '../queryClient'
-import { updateSettings } from './tauri'
+import { updateSettings, compactConversation, conversationContext, openProjectMemory } from './tauri'
 import { startNewConversation, changeProject } from './newConversation'
 import { exportMarkdown, printConversation, removeConversation, renameConversation, togglePin } from './conversationActions'
-import { resendFrom } from './sendMessage'
+import { resendFrom, sendChatMessage } from './sendMessage'
 import type { SettingsUpdate } from '../types'
 
 export interface CommandArg {
@@ -28,6 +28,8 @@ export interface SlashCommand {
   args?: CommandArg[]
   /** Texto libre tras el espacio (por ejemplo, el nuevo nombre). */
   argHint?: string
+  /** El texto tras el espacio es opcional (Enter lo ejecuta aunque esté vacío). */
+  optionalArg?: boolean
   /** Solo tiene sentido con una conversación abierta. */
   needsConversation?: boolean
   run: (arg: string) => unknown
@@ -51,6 +53,43 @@ async function setSetting(updates: SettingsUpdate, done: string) {
 }
 
 const activeId = () => useAppStore.getState().activeConversationId
+const fmt = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n)
+
+/** /compact [instrucciones]: resume la conversación y sigue desde el resumen. */
+async function compact(instructions: string) {
+  const st = useAppStore.getState()
+  const cid = activeId()!
+  if (st.isStreaming) return toast('info', 'Espera a que termine la respuesta')
+  toast('info', 'Compactando la conversación…', 'Kairos está resumiendo lo anterior')
+  st.setStreaming(true)
+  try {
+    const summary = await compactConversation(cid, instructions)
+    useAppStore.getState().addMessage(cid, summary)
+    toast('success', 'Conversación compactada', 'Kairos seguirá a partir del resumen')
+  } catch (e) {
+    toast('error', 'No se pudo compactar', typeof e === 'string' ? e : String(e))
+  } finally {
+    useAppStore.getState().setStreaming(false)
+    queryClient.invalidateQueries({ queryKey: ['usage'] })
+  }
+}
+
+/** Envía un prompt preparado como si lo hubiera escrito el usuario. */
+const ask = (content: string) => () => {
+  if (useAppStore.getState().isStreaming) return toast('info', 'Espera a que termine la respuesta')
+  sendChatMessage({ content })
+}
+
+const INIT_PROMPT = `Analiza este proyecto y crea un archivo KAIROS.md en su raíz con instrucciones para futuras conversaciones (como CLAUDE.md en Claude Code). Explora primero la estructura y los archivos clave (README, package.json, Cargo.toml, configuración…). Incluye:
+- Qué es el proyecto y su arquitectura en pocas líneas.
+- Comandos para instalar, ejecutar, compilar y probar.
+- Convenciones de código y de estilo que veas.
+- Cosas no obvias que conviene saber antes de tocar el código.
+Sé conciso: solo lo útil. Si ya existe KAIROS.md o CLAUDE.md, mejóralo en lugar de empezar de cero.`
+
+const REVIEW_PROMPT = `Revisa los cambios pendientes de este proyecto como haría un buen revisor de código. Si es un repositorio git, mira el diff (git status y git diff). Busca fallos, casos límite, problemas de seguridad y de rendimiento y código mejorable. Para cada hallazgo indica archivo y línea, el problema y cómo arreglarlo, de más grave a menos. No cambies nada todavía.`
+
+const SECURITY_PROMPT = `Haz una revisión de seguridad de los cambios pendientes de este proyecto (git diff si es un repositorio). Busca inyecciones, secretos en el código, validación de entradas, permisos, dependencias peligrosas y datos sensibles expuestos. Para cada hallazgo: archivo, riesgo, gravedad y cómo arreglarlo. No cambies nada todavía.`
 const settings = (tab: string) => () => useAppStore.getState().openSettings(tab)
 
 export const SLASH_COMMANDS: SlashCommand[] = [
@@ -84,6 +123,61 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     run: () => {
       const c = useAppStore.getState().conversations.find((x) => x.id === activeId())
       removeConversation(activeId()!, c?.title)
+    } },
+  { name: 'compact', aliases: ['compactar', 'resumir'], description: 'Resumir la conversación para liberar contexto y seguir', icon: Archive, needsConversation: true,
+    argHint: 'instrucciones', optionalArg: true,
+    run: (arg) => compact(arg) },
+  { name: 'context', aliases: ['contexto'], description: 'Ver cuánto contexto está usando la conversación', icon: Gauge, needsConversation: true,
+    run: async () => {
+      const c = await conversationContext(activeId()!)
+      const pct = c.window ? Math.round((c.used / c.window) * 100) : 0
+      toast('info', `Contexto: ${fmt(c.used)} de ${fmt(c.window)} tokens (${pct} %)`,
+        `${c.model} · autocompact ${c.autoCompact ? `al ${Math.round(c.autocompactAt * 100)} %` : 'desactivado'}` +
+        (c.memoryFile ? ` · usando ${c.memoryFile}` : ''))
+    } },
+  { name: 'autocompact', aliases: ['autocompactar'], description: 'Compactar solo al llenarse el contexto', icon: Archive,
+    args: [{ value: 'si', label: 'Activar (al 80 % del contexto)' }, { value: 'no', label: 'Desactivar' }],
+    run: (arg) => {
+      const on = ['si', 'sí', 'on', 'true'].includes(arg) ? true : ['no', 'off', 'false'].includes(arg) ? false : null
+      return on === null ? toast('info', 'Escribe si o no') : setSetting({ autoCompact: on }, on ? 'Autocompact activado' : 'Autocompact desactivado')
+    } },
+  { name: 'cost', aliases: ['uso', 'usage', 'coste'], description: 'Tokens gastados y saldo de tu cuenta', icon: Gauge,
+    run: () => emit('kairos:open-usage') },
+  { name: 'init', description: 'Crear KAIROS.md con instrucciones del proyecto (como CLAUDE.md)', icon: Wand2, needsConversation: true,
+    run: () => {
+      const c = useAppStore.getState().conversations.find((x) => x.id === activeId())
+      if (!c?.workspace) return toast('info', 'Primero elige el proyecto', 'Usa /proyecto para elegir la carpeta')
+      ask(INIT_PROMPT)()
+    } },
+  { name: 'memory', aliases: ['memoria'], description: 'Abrir KAIROS.md / CLAUDE.md del proyecto para editarlo', icon: FileText, needsConversation: true,
+    run: async () => {
+      try {
+        const path = await openProjectMemory(activeId()!)
+        toast('success', 'Instrucciones del proyecto abiertas', path)
+      } catch (e) {
+        toast('info', typeof e === 'string' ? e : String(e))
+      }
+    } },
+  { name: 'review', aliases: ['revisar'], description: 'Revisar los cambios pendientes del proyecto', icon: ScanSearch, needsConversation: true,
+    run: ask(REVIEW_PROMPT) },
+  { name: 'security-review', aliases: ['seguridad'], description: 'Revisión de seguridad de los cambios pendientes', icon: ShieldCheck, needsConversation: true,
+    run: ask(SECURITY_PROMPT) },
+  { name: 'resume', aliases: ['reanudar', 'buscar'], description: 'Buscar y retomar una conversación anterior', icon: Search,
+    run: () => {
+      const st = useAppStore.getState()
+      if (!st.sidebarOpen) st.setSidebarOpen(true)
+      setTimeout(() => emit('kairos:focus-search'), 30)
+    } },
+  { name: 'estilo', aliases: ['style', 'output-style'], description: 'Cómo te responde Kairos (como los estilos de Claude)', icon: Feather,
+    args: [
+      { value: 'normal', label: 'Normal' },
+      { value: 'conciso', label: 'Conciso: directo y breve' },
+      { value: 'explicativo', label: 'Explicativo: paso a paso, como un profesor' },
+      { value: 'formal', label: 'Formal: tono profesional' },
+    ],
+    run: (arg) => {
+      const ok = ['normal', 'conciso', 'explicativo', 'formal'].includes(arg)
+      return ok ? setSetting({ responseStyle: arg as 'normal' }, `Estilo: ${arg}`) : toast('info', 'Elige un estilo', 'normal, conciso, explicativo o formal')
     } },
   { name: 'plantillas', aliases: ['templates'], description: 'Abrir tus plantillas de prompts', icon: BookText,
     run: () => emit('kairos:open-templates') },

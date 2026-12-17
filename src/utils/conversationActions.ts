@@ -63,7 +63,7 @@ export async function removeConversation(id: string, title?: string) {
   }
 }
 
-const roleTitle = (m: Message, userName: string) => (m.role === 'user' ? userName || 'Tú' : 'Kairos')
+const roleTitle = (m: Message, userName: string) => (m.role === 'user' ? userName || 'Tú' : m.role === 'summary' ? 'Resumen (conversación compactada)' : 'Kairos')
 
 /** Conversación en Markdown (sin los resultados internos de las herramientas). */
 export function conversationToMarkdown(title: string, messages: Message[], meta: string): string {

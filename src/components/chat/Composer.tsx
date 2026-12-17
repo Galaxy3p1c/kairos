@@ -83,7 +83,7 @@ export function Composer() {
     for (const c of matchCommands(nameQuery, hasConversation)) {
       slashOptions.push({
         key: `cmd-${c.name}`, kind: 'command', label: `/${c.name}`, description: c.description, icon: c.icon,
-        suffix: c.args ? ` ${c.args.map((a) => a.value).join(' | ')}` : c.argHint ? ` <${c.argHint}>` : '',
+        suffix: c.args ? ` ${c.args.map((a) => a.value).join(' | ')}` : c.argHint ? (c.optionalArg ? ` [${c.argHint}]` : ` <${c.argHint}>`) : '',
         apply: () => {
           if (c.args || c.argHint) {
             setContent(`/${c.name} `)
@@ -113,7 +113,9 @@ export function Composer() {
         apply: () => { finishCommand(); argCommand.run(a.value) },
       }))
   } else if (argCommand?.argHint && argMatch && !argMatch[2].trim()) {
-    slashHint = `Escribe ${argCommand.argHint} y pulsa Enter`
+    slashHint = argCommand.optionalArg
+      ? `Pulsa Enter, o añade ${argCommand.argHint} para el resumen`
+      : `Escribe ${argCommand.argHint} y pulsa Enter`
   }
   const slashOpen = (slashOptions.length > 0 || !!slashHint) && !slashDismissed
   useEffect(() => {

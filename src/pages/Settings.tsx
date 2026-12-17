@@ -133,6 +133,32 @@ export function SettingsPage() {
           </div>
           <div className="flex items-center justify-between">
             <div>
+              <p className="font-medium text-text">Compactar automáticamente</p>
+              <p className="text-sm text-text-muted">Al llegar al 80 % del contexto, Kairos resume lo anterior y sigue (como /compact)</p>
+            </div>
+            <Switch
+              checked={settings.autoCompact ?? true}
+              onChange={(checked) => updateSettings({ autoCompact: checked })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-medium text-text">Estilo de respuesta</p>
+              <p className="text-sm text-text-muted">Cómo te contesta Kairos en todas las conversaciones</p>
+            </div>
+            <select
+              value={settings.responseStyle ?? 'normal'}
+              onChange={(e) => updateSettings({ responseStyle: e.target.value as 'normal' })}
+              className="rounded-lg border border-border-input bg-surface px-3 py-1.5 text-sm text-text"
+            >
+              <option value="normal">Normal</option>
+              <option value="conciso">Conciso</option>
+              <option value="explicativo">Explicativo</option>
+              <option value="formal">Formal</option>
+            </select>
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
               <p className="font-medium text-text">Buscar actualizaciones</p>
               <p className="text-sm text-text-muted">Al abrir Kairos y cada 6 horas; te avisa antes de instalar nada</p>
             </div>

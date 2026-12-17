@@ -87,6 +87,15 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         notifyIfAway('Kairos necesita tu permiso', req.label)
       },
       onToolStart: (id) => st().setToolRunning(id, true),
+      onCompacting: () => {
+        useToastStore.getState().add({ type: 'info', title: 'Compactando la conversación…', message: 'El contexto está casi lleno: resumo lo anterior para seguir.' })
+      },
+      onCompacted: (summary) => {
+        // El resumen va justo antes del mensaje que se está enviando.
+        const list = st().messages[cid] ?? []
+        const at = list.findIndex((m) => m.id === tempUserId)
+        st().setMessages(cid, at >= 0 ? [...list.slice(0, at), summary, ...list.slice(at)] : [...list, summary])
+      },
       onTool: (saved) => {
         saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
         st().addMessage(cid, saved)

@@ -95,7 +95,7 @@ export interface CreateConversation {
   workspace?: string | null
 }
 
-export type MessageRole = 'user' | 'assistant' | 'system' | 'tool'
+export type MessageRole = 'user' | 'assistant' | 'system' | 'tool' | 'summary'
 
 export interface Message {
   id: string
@@ -249,6 +249,19 @@ export interface Settings {
   chatWidth: ChatWidth
   promptTemplates: PromptTemplate[]
   notifyOnDone: boolean
+  autoCompact: boolean
+  responseStyle: ResponseStyle
+}
+
+export type ResponseStyle = 'normal' | 'conciso' | 'explicativo' | 'formal'
+
+export interface ContextInfo {
+  used: number
+  window: number
+  model: string
+  autoCompact: boolean
+  autocompactAt: number
+  memoryFile?: string | null
 }
 
 export interface SettingsUpdate {
@@ -276,6 +289,8 @@ export interface SettingsUpdate {
   chatWidth?: ChatWidth
   promptTemplates?: PromptTemplate[]
   notifyOnDone?: boolean
+  autoCompact?: boolean
+  responseStyle?: ResponseStyle
 }
 
 export interface TestConnectionResult {
