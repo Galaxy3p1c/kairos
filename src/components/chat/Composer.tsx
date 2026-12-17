@@ -10,6 +10,7 @@ import { useAppStore } from '../../stores/appStore'
 import { streamMessage, cancelStream } from '../../utils/tauri'
 import { useQueryClient } from '@tanstack/react-query'
 import { UsageIndicator } from './UsageIndicator'
+import { RavenMascot } from '../brand/RavenMascot'
 import { useSkills } from '../../hooks'
 import { useToast } from '../ui/Toast'
 
@@ -34,7 +35,10 @@ export function Composer() {
     setStreaming,
     conversations,
     providers,
+    messages,
   } = useAppStore()
+  // El cuervo se posa en la barra solo antes del primer mensaje de la conversación.
+  const beforeFirstPrompt = !isStreaming && (!activeConversationId || !(messages[activeConversationId]?.length))
   const queryClient = useQueryClient()
   const { error: toastError } = useToast()
 
@@ -342,11 +346,14 @@ export function Composer() {
         {/* Cápsula */}
         <div
           className={cn(
-            'flex items-end gap-2 rounded-[22px] border bg-surface-elevated p-2 shadow-[0_8px_30px_rgb(0_0_0/0.25)]',
+            'relative flex items-end gap-2 rounded-[22px] border bg-surface-elevated p-2 shadow-[0_8px_30px_rgb(0_0_0/0.25)]',
             'transition-[border-color,box-shadow] duration-200',
             'border-border-input focus-within:border-accent/50 focus-within:shadow-[0_8px_30px_rgb(0_0_0/0.25),0_0_0_3px_rgb(var(--color-accent)/0.12)]'
           )}
         >
+          {beforeFirstPrompt && (
+            <RavenMascot className="absolute -top-[23px] right-20 w-7 animate-in" />
+          )}
           <Tooltip content="Adjuntar archivo">
             <button
               onClick={() => fileInputRef.current?.click()}

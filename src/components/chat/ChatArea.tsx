@@ -2,8 +2,9 @@ import { useRef, useEffect, useState, useCallback } from 'react'
 import { cn, formatRelativeTime } from '../../utils/helpers'
 import { Copy, Check, ChevronDown, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2 } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
-import { startNewConversation } from '../../utils/newConversation'
-import { WelcomeIllustration, CodeIllustration } from '../brand/Illustrations'
+import { startNewConversation, folderName } from '../../utils/newConversation'
+import { WelcomeIllustration } from '../brand/Illustrations'
+import { RavenMascot } from '../brand/RavenMascot'
 import { Button, Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -254,24 +255,28 @@ export function ChatArea() {
     // Toast notification handled by useToast
   }
 
-  if (!activeConversationId) {
+  // Pantalla de bienvenida: sin conversación abierta o antes del primer mensaje.
+  if (!activeConversationId || (visibleMessages.length === 0 && !isStreaming)) {
     const isCode = currentView === 'code'
+    const project = activeConversationId ? conversation?.workspace : null
     const firstName = useAppStore.getState().settings.userName?.trim().split(/\s+/)[0]
     return (
       <div className="flex-1 flex items-center justify-center p-8 overflow-y-auto">
         <div className="text-center max-w-md animate-in">
           {isCode
-            ? <CodeIllustration className="w-64 mx-auto mb-6" />
+            ? <RavenMascot className="w-32 mx-auto mb-5" />
             : <WelcomeIllustration className="w-64 mx-auto mb-6" />}
           <h2 className="text-2xl font-semibold text-text mb-2 tracking-tight">
             {isCode ? 'Kairos Code' : `Hola${firstName ? `, ${firstName}` : ''}, ¿en qué te ayudo?`}
           </h2>
           <p className="text-text-muted mb-6">
             {isCode
-              ? 'Abre la carpeta de un proyecto y pide cambios: Kairos lo explora, edita archivos y ejecuta comandos con tu permiso.'
+              ? project
+                ? `Proyecto «${folderName(project)}». Pide abajo lo que quieras cambiar: Kairos explora el código, edita archivos y ejecuta comandos con tu permiso.`
+                : 'Abre la carpeta de un proyecto y pide cambios: Kairos lo explora, edita archivos y ejecuta comandos con tu permiso.'
               : 'Escribe abajo para empezar una conversación nueva, o elige una en la barra lateral.'}
           </p>
-          {isCode && (
+          {isCode && !project && (
             <Button variant="primary" size="lg" onClick={() => startNewConversation({ mode: 'code' })}>
               Abrir proyecto
             </Button>

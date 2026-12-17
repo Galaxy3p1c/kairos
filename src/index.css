@@ -294,3 +294,57 @@ body {
 [data-theme="light"] .kairos-raven {
   fill: #fff;
 }
+
+/* Mascota de Kairos Code (pixel art: animaciones por fotogramas con steps) */
+.raven-px .raven-px-body {
+  animation: raven-px-hop 2.4s steps(1) infinite;
+}
+.raven-px .raven-px-wing {
+  animation: raven-px-flap 2.4s steps(1) infinite;
+}
+.raven-px .raven-px-eye {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: raven-px-blink 3.7s steps(1) infinite;
+}
+.raven-px .raven-px-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: raven-px-shadow 2.4s steps(1) infinite;
+}
+.raven-px .raven-px-spark {
+  animation: raven-px-spark 1.6s steps(1) infinite;
+}
+.raven-px .raven-px-spark-b {
+  animation-delay: 0.8s;
+}
+.raven-px:hover .raven-px-body,
+.raven-px:hover .raven-px-wing {
+  animation-duration: 0.6s;
+}
+@keyframes raven-px-hop {
+  0%, 60%, 80%, 100% { transform: translateY(0); }
+  65%, 75% { transform: translateY(-1px); }
+  70% { transform: translateY(-2px); }
+}
+@keyframes raven-px-flap {
+  0%, 60%, 80%, 100% { transform: translateY(0); }
+  65%, 75% { transform: translateY(-1px); }
+}
+@keyframes raven-px-shadow {
+  0%, 60%, 80%, 100% { transform: scaleX(1); }
+  65%, 75% { transform: scaleX(0.8); }
+  70% { transform: scaleX(0.6); }
+}
+@keyframes raven-px-blink {
+  0%, 100% { transform: scaleY(1); }
+  90% { transform: scaleY(0.5); }
+  94% { transform: scaleY(1); }
+}
+@keyframes raven-px-spark {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .raven-px * { animation: none !important; }
+}
