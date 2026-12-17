@@ -1,7 +1,6 @@
 use tauri::AppHandle;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri_plugin_updater::UpdaterExt;
-use std::sync::Arc;
 
 #[derive(Serialize)]
 pub struct AppVersion {
@@ -48,18 +47,35 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateInfo, String> {
     }
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+/// Descarga e instala la actualización (verificando su firma) y reinicia Kairos.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
     let updater = app.updater().map_err(|e| e.to_string())?;
-    
-    match updater.check().await {
-        Ok(Some(update)) => {
-            update.download_and_install(
-                |_, _| {}, 
-                || {}
-            ).await.map_err(|e| e.to_string())
-        }
-        Ok(None) => Err("No update available".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("No hay ninguna actualización disponible")?;
+
+    let mut downloaded: u64 = 0;
+    let progress_app = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                downloaded += chunk as u64;
+                let _ = progress_app.emit("update-progress", UpdateProgress { downloaded, total });
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("No se pudo instalar la actualización: {e}"))?;
+    app.restart();
 }

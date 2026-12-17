@@ -133,13 +133,18 @@ export function SettingsPage() {
           </div>
           <div className="flex items-center justify-between">
             <div>
-              <p className="font-medium text-text">Actualizaciones automáticas</p>
-              <p className="text-sm text-text-muted">Descargar e instalar actualizaciones automáticamente</p>
+              <p className="font-medium text-text">Buscar actualizaciones</p>
+              <p className="text-sm text-text-muted">Al abrir Kairos y cada 6 horas; te avisa antes de instalar nada</p>
             </div>
-            <Switch
-              checked={settings.autoUpdate}
-              onChange={(checked) => updateSettings({ autoUpdate: checked })}
-            />
+            <div className="flex items-center gap-3">
+              <Button variant="secondary" size="sm" onClick={() => window.dispatchEvent(new Event('kairos:check-updates'))}>
+                Buscar ahora
+              </Button>
+              <Switch
+                checked={settings.autoUpdate}
+                onChange={(checked) => updateSettings({ autoUpdate: checked })}
+              />
+            </div>
           </div>
         </div>
       </section>

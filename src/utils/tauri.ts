@@ -282,7 +282,7 @@ export async function getAppVersion(): Promise<string> {
   return invoke('get_app_version')
 }
 
-export async function checkForUpdates(): Promise<{ available: boolean; version?: string; notes?: string }> {
+export async function checkForUpdates(): Promise<{ available: boolean; version?: string | null; notes?: string | null }> {
   return invoke('check_for_updates')
 }
 

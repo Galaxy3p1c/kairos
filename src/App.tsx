@@ -11,6 +11,7 @@ import { ConnectorsPage } from './pages/Connectors'
 import { SkillsPage } from './pages/Skills'
 import { ToastContainer } from './components/ui/Toast'
 import { PrintView } from './components/chat/PrintView'
+import { UpdateBanner } from './components/UpdateBanner'
 import { QuickAsk, currentWindowLabel } from './components/QuickAsk'
 import { useShortcuts } from './hooks/useShortcuts'
 
@@ -73,6 +74,7 @@ function MainApp() {
       <ToastContainer />
       {renderContent()}
       <PrintView />
+      <UpdateBanner />
     </>
   )
 }

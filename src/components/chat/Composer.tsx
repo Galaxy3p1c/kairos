@@ -7,6 +7,18 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { sendChatMessage } from '../../utils/sendMessage'
 import { PromptTemplates } from './PromptTemplates'
+import { findCommand, matchCommands, runCommandText } from '../../utils/slashCommands'
+import type { LucideIcon } from 'lucide-react'
+
+interface SlashOption {
+  key: string
+  kind: 'command' | 'skill' | 'arg'
+  label: string
+  suffix?: string
+  description: string
+  icon: LucideIcon
+  apply: () => void
+}
 import { changeProject, pickProjectFolder, folderName } from '../../utils/newConversation'
 import { Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
@@ -49,23 +61,68 @@ export function Composer() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLTextAreaElement>(null)
 
-  // Autocompletado de skills al escribir «/» al principio.
+  // Autocompletado al escribir «/»: comandos de Kairos, sus opciones y skills.
   const activeConv = conversations.find((c) => c.id === activeConversationId)
   const { skills } = useSkills(activeConv ? activeConv.workspace : pendingWorkspace)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
-  const slashQuery = /^\/([\w.:-]*)$/.exec(content)?.[1]
-  const slashOptions = slashQuery !== undefined
-    ? skills
-        .filter((s) => s.enabled && s.name.toLowerCase().includes(slashQuery.toLowerCase()))
-        .sort((a, b) => Number(!a.name.toLowerCase().startsWith(slashQuery.toLowerCase())) - Number(!b.name.toLowerCase().startsWith(slashQuery.toLowerCase())))
-        .slice(0, 8)
-    : []
-  const slashOpen = slashOptions.length > 0 && !slashDismissed
+  const slashListRef = useRef<HTMLDivElement>(null)
+  const hasConversation = !!activeConversationId
+
+  const finishCommand = () => {
+    setContent('')
+    setSlashDismissed(false)
+    textareaRef.current?.focus()
+  }
+  const nameQuery = /^\/([^\s/]*)$/.exec(content)?.[1]
+  const argMatch = /^\/(\S+) ([^\n]*)$/.exec(content)
+  const argCommand = argMatch ? findCommand(argMatch[1]) : undefined
+  let slashHint: string | null = null
+  const slashOptions: SlashOption[] = []
+  if (nameQuery !== undefined) {
+    for (const c of matchCommands(nameQuery, hasConversation)) {
+      slashOptions.push({
+        key: `cmd-${c.name}`, kind: 'command', label: `/${c.name}`, description: c.description, icon: c.icon,
+        suffix: c.args ? ` ${c.args.map((a) => a.value).join(' | ')}` : c.argHint ? ` <${c.argHint}>` : '',
+        apply: () => {
+          if (c.args || c.argHint) {
+            setContent(`/${c.name} `)
+            textareaRef.current?.focus()
+          } else {
+            finishCommand()
+            c.run('')
+          }
+        },
+      })
+    }
+    const q = nameQuery.toLowerCase()
+    skills
+      .filter((sk) => sk.enabled && sk.name.toLowerCase().includes(q))
+      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+      .slice(0, 8)
+      .forEach((sk) => slashOptions.push({
+        key: `skill-${sk.path}`, kind: 'skill', label: `/${sk.name}`, description: sk.description, icon: Sparkles,
+        apply: () => pickSkill(sk.name),
+      }))
+  } else if (argCommand?.args && argMatch) {
+    const q = argMatch[2].trim().toLowerCase()
+    argCommand.args
+      .filter((a) => !q || a.value.startsWith(q) || a.label.toLowerCase().includes(q))
+      .forEach((a) => slashOptions.push({
+        key: `arg-${a.value}`, kind: 'arg', label: a.value, description: a.label, icon: argCommand.icon,
+        apply: () => { finishCommand(); argCommand.run(a.value) },
+      }))
+  } else if (argCommand?.argHint && argMatch && !argMatch[2].trim()) {
+    slashHint = `Escribe ${argCommand.argHint} y pulsa Enter`
+  }
+  const slashOpen = (slashOptions.length > 0 || !!slashHint) && !slashDismissed
   useEffect(() => {
     setSlashIndex(0)
     if (!content.startsWith('/')) setSlashDismissed(false)
   }, [content])
+  useEffect(() => {
+    slashListRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [slashIndex])
   const pickSkill = (name: string) => {
     setContent(`/${name} `)
     setSlashDismissed(true)
@@ -96,6 +153,11 @@ export function Composer() {
 
   const handleSend = async () => {
     if (!canSend) return
+    // «/comando opciones»: se ejecuta en Kairos en vez de enviarse al modelo.
+    if (content.trim().startsWith('/') && attachments.length === 0 && runCommandText(content, hasConversation)) {
+      setContent('')
+      return
+    }
     const messageContent = content
     const messageAttachments = [...attachments]
     setContent('')
@@ -207,7 +269,7 @@ export function Composer() {
         return
       }
     }
-    if (slashOpen) {
+    if (slashOpen && slashOptions.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const d = e.key === 'ArrowDown' ? 1 : -1
@@ -216,7 +278,7 @@ export function Composer() {
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault()
-        pickSkill(slashOptions[slashIndex]?.name ?? slashOptions[0].name)
+        ;(slashOptions[slashIndex] ?? slashOptions[0]).apply()
         return
       }
       if (e.key === 'Escape') {
@@ -384,33 +446,49 @@ export function Composer() {
             })}
           </div>
         )}
-        {/* Sugerencias de skills */}
+        {/* Comandos, opciones y skills (/) */}
         {slashOpen && (
           <div
-            className="absolute bottom-full left-0 right-0 mb-2 rounded-xl border border-border bg-surface-elevated shadow-2xl p-1.5 z-40 animate-in"
+            ref={slashListRef}
+            className="absolute bottom-full left-0 right-0 mb-2 max-h-80 overflow-y-auto rounded-xl border border-border bg-surface-elevated shadow-2xl p-1.5 z-40 animate-in"
             role="listbox"
-            aria-label="Skills"
+            aria-label="Comandos"
           >
-            <div className="px-2.5 py-1.5 text-[11px] uppercase tracking-wider text-text-muted">Skills</div>
-            {slashOptions.map((s, i) => (
-              <button
-                key={s.path}
-                role="option"
-                aria-selected={i === slashIndex}
-                onMouseEnter={() => setSlashIndex(i)}
-                onMouseDown={(e) => { e.preventDefault(); pickSkill(s.name) }}
-                className={cn(
-                  'w-full flex items-start gap-3 px-2.5 py-2 rounded-lg text-left transition-colors',
-                  i === slashIndex ? 'bg-accent/10' : 'hover:bg-surface'
-                )}
-              >
-                <Sparkles className={cn('h-4 w-4 mt-0.5 flex-shrink-0', i === slashIndex ? 'text-accent' : 'text-text-muted')} />
-                <span className="min-w-0">
-                  <span className="block font-mono text-sm text-text">/{s.name}</span>
-                  <span className="block text-xs text-text-muted truncate">{s.description}</span>
-                </span>
-              </button>
-            ))}
+            {slashHint && (
+              <div className="px-2.5 py-2 text-sm text-text-muted">{slashHint}</div>
+            )}
+            {slashOptions.map((o, i) => {
+              const header = i === 0 || slashOptions[i - 1].kind !== o.kind
+                ? { command: 'Comandos', skill: 'Skills', arg: `Opciones de /${argCommand?.name ?? ''}` }[o.kind]
+                : null
+              const Icon = o.icon
+              return (
+                <div key={o.key}>
+                  {header && (
+                    <div className="px-2.5 pt-1.5 pb-1 text-[11px] uppercase tracking-wider text-text-muted">{header}</div>
+                  )}
+                  <button
+                    role="option"
+                    aria-selected={i === slashIndex}
+                    onMouseEnter={() => setSlashIndex(i)}
+                    onMouseDown={(e) => { e.preventDefault(); o.apply() }}
+                    className={cn(
+                      'w-full flex items-center gap-3 px-2.5 py-1.5 rounded-lg text-left transition-colors',
+                      i === slashIndex ? 'bg-accent/10' : 'hover:bg-surface'
+                    )}
+                  >
+                    <Icon className={cn('h-4 w-4 flex-shrink-0', i === slashIndex ? 'text-accent' : 'text-text-muted')} />
+                    <span className="min-w-0 flex-1 flex items-baseline gap-3">
+                      <span className="flex-shrink-0 font-mono text-sm text-text">
+                        {o.label}
+                        {o.suffix && <span className="text-text-muted/60">{o.suffix}</span>}
+                      </span>
+                      <span className="text-xs text-text-muted truncate">{o.description}</span>
+                    </span>
+                  </button>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -479,6 +557,7 @@ export function Composer() {
               onPaste={handlePaste}
               placeholder={
                 isStreaming ? 'Generando respuesta…'
+                  : !content && !hasConversation ? 'Escribe un mensaje… (/ para ver los comandos)'
                   : isCode ? 'Pide un cambio en el proyecto… (@ para mencionar archivos)'
                   : 'Escribe un mensaje…'
               }

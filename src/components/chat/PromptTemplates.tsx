@@ -24,6 +24,13 @@ export function PromptTemplates({ current, disabled }: { current: string; disabl
   const saved = settings.promptTemplates ?? []
   const list = saved.length ? saved : STARTERS
 
+  // /plantillas abre el menú.
+  useEffect(() => {
+    const show = () => setOpen(true)
+    window.addEventListener('kairos:open-templates', show)
+    return () => window.removeEventListener('kairos:open-templates', show)
+  }, [])
+
   useEffect(() => {
     if (!open) {
       setNaming(false)
