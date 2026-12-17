@@ -52,6 +52,14 @@ pub struct Settings {
     pub context_limit: u64,
     /// Porcentaje del contexto al que se compacta solo (50–95).
     pub autocompact_percent: u32,
+    /// Tope absoluto en tokens a partir del cual se compacta (0 = solo el porcentaje).
+    /// Se usa el menor de los dos: con 200k de contexto, 175 000 tokens.
+    pub autocompact_tokens: u64,
+    /// Modo ahorro: respuestas cortas (estilo caveman), resultados de herramientas antiguos
+    /// plegados y sin llamadas extra (títulos), para gastar el mínimo de tokens.
+    pub saving_mode: bool,
+    /// Precios propios por modelo: { "id-del-modelo": { input, output } } en USD por millón.
+    pub model_prices: Value,
 }
 
 impl Default for Settings {
@@ -83,13 +91,19 @@ impl Default for Settings {
             notify_on_done: true,
             auto_compact: true,
             response_style: "normal".into(),
-            context_limit: 0,
-            autocompact_percent: 80,
+            context_limit: 200_000,
+            autocompact_percent: 88,
+            autocompact_tokens: 175_000,
+            saving_mode: false,
+            model_prices: Value::Object(Default::default()),
         }
     }
 }
 
-const KEYS: [&str; 28] = [
+const KEYS: [&str; 31] = [
+    "autocompactTokens",
+    "savingMode",
+    "modelPrices",
     "contextLimit",
     "autocompactPercent",
     "autoCompact",

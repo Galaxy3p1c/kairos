@@ -103,6 +103,36 @@ Nada de esto está implementado todavía.
   En la 0.1.8 GitHub canceló la de Mac Intel por falta de máquinas Apple Silicon (`macos-latest`).
   Pasar también `x86_64-apple-darwin` a `macos-15-intel` en `.github/workflows/release.yml`.
 
+## 0.1.10
+
+### Arreglos: contexto y precio de los tokens
+
+- [x] **La barrita de contexto marcaba mal.**
+  - Solo se actualizaba al terminar la respuesta: ahora también con cada ronda de herramientas.
+  - Tras compactar marcaba 0 % y, con proveedores que no informan del uso, siempre 0 %: ahora
+    se estima con el resumen, los mensajes posteriores y las instrucciones (se marca con «≈»).
+  - Lo escrito después de la última respuesta (mensajes detenidos, resultados) no contaba.
+  - El reparto «instrucciones y herramientas» se perdía al reiniciar: se guarda con cada respuesta.
+  - «Contexto actual» del panel de uso tomaba la llamada que resumió (toda la conversación).
+  - Claude de la familia 5 y Opus/Sonnet 4.6+ tienen 1M de contexto (antes 200k para todos).
+- [x] **Autocompact a los 175 000 de 200 000 tokens** (ajustable; en contextos menores, al 87,5 %).
+  Límite de contexto por defecto: 200k. Si dentro de un mismo turno (muchas herramientas) se
+  llega al umbral, se pliegan los resultados antiguos para poder terminar el trabajo.
+- [x] **Precio de los tokens.** Tabla de precios (Anthropic, OpenAI, Gemini, DeepSeek; Ollama
+  gratis; OpenRouter informa el coste real), caché incluida. Coste por respuesta en el chat,
+  por conversación, hoy y este mes; precio propio por modelo editable en «Uso y límites».
+- [x] La hora ya no va en el system prompt (solo la fecha): cambiaba en cada mensaje y anulaba
+  la caché de prompts de todo el historial. OpenAI y Gemini informan de los tokens en caché.
+
+### Modo ahorro (Ajustes, `/ahorro` o desde la barrita de contexto)
+
+Basado en la skill caveman («di menos, lee menos»):
+- [x] Voz caveman en español: la respuesta primero, sin relleno; código, comandos y errores literales.
+- [x] Resultados de herramientas de turnos anteriores plegados (principio + líneas de error);
+  salidas de más de 12 000 caracteres recortadas (principio, final y errores).
+- [x] Leer solo lo necesario y no repetir lecturas; sin la llamada extra para el título.
+- [x] Resúmenes de compactación más densos.
+
 ## 0.2.0 (en planificación)
 
 - [ ] **PDF en el chat.**

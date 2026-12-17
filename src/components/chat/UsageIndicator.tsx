@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Gauge, X, Info, ExternalLink } from 'lucide-react'
-import { cn } from '../../utils/helpers'
+import { Gauge, X, Info, ExternalLink, Leaf, Pencil } from 'lucide-react'
+import { queryClient } from '../../queryClient'
+import { cn, formatCost } from '../../utils/helpers'
 import { getUsage, getProviderCredits, openExternal, conversationContext } from '../../utils/tauri'
 import { useSettings } from '../../hooks'
 import { useAppStore } from '../../stores/appStore'
-import type { Limit, ProviderUsage } from '../../types'
+import type { ConversationUsage, Limit, ModelPrice, ProviderUsage } from '../../types'
 
 /** 12 345 → «12,3 k» */
 export function formatTokens(n?: number | null): string {
@@ -116,13 +117,86 @@ function ProviderSection({ usage }: { usage: ProviderUsage }) {
         <div className="rounded-lg bg-surface px-3 py-2">
           <div className="text-text-muted">Hoy</div>
           <div className="text-text font-medium">{formatTokens(usage.tokensToday)} tokens</div>
+          {usage.costToday > 0 && <div className="text-text-muted tabular-nums">{formatCost(usage.costToday)}</div>}
         </div>
         <div className="rounded-lg bg-surface px-3 py-2">
           <div className="text-text-muted">Este mes</div>
           <div className="text-text font-medium">{formatTokens(usage.tokensMonth)} tokens</div>
+          {usage.costMonth > 0 && <div className="text-text-muted tabular-nums">{formatCost(usage.costMonth)}</div>}
         </div>
       </div>
     </section>
+  )
+}
+
+/** «4» → «$4», «0.1» → «$0,10». */
+const perMillion = (n: number) => `$${n.toLocaleString('es', { minimumFractionDigits: n < 1 ? 2 : 0, maximumFractionDigits: 3 })}`
+
+/** Precio del modelo de la conversación, con la opción de corregirlo. */
+function PriceRow({ conv }: { conv: ConversationUsage }) {
+  const { settings, updateSettings } = useSettings()
+  const [editing, setEditing] = useState(false)
+  const [input, setInput] = useState('')
+  const [output, setOutput] = useState('')
+  const start = () => {
+    setInput(conv.price ? String(conv.price.input) : '')
+    setOutput(conv.price ? String(conv.price.output) : '')
+    setEditing(true)
+  }
+  const save = async (price: ModelPrice | null) => {
+    const prices = { ...(settings.modelPrices ?? {}) }
+    if (price) prices[conv.model] = price
+    else delete prices[conv.model]
+    await updateSettings({ modelPrices: prices })
+    setEditing(false)
+    queryClient.invalidateQueries({ queryKey: ['usage'] })
+  }
+  const num = (v: string) => Number(v.replace(',', '.'))
+  const valid = input.trim() !== '' && output.trim() !== '' && num(input) >= 0 && num(output) >= 0
+
+  if (editing) {
+    return (
+      <div className="space-y-2 rounded-lg bg-surface p-2.5 text-xs">
+        <div className="text-text-muted">Precio de <span className="text-text">{conv.model}</span> en USD por millón de tokens</div>
+        <div className="flex items-center gap-2">
+          <label className="flex-1">
+            <span className="block text-[11px] text-text-muted">Entrada</span>
+            <input value={input} onChange={(e) => setInput(e.target.value)} inputMode="decimal" placeholder="3"
+              className="w-full rounded-md border border-border-input bg-surface-elevated px-2 py-1 text-text focus:outline-none focus:border-accent" />
+          </label>
+          <label className="flex-1">
+            <span className="block text-[11px] text-text-muted">Salida</span>
+            <input value={output} onChange={(e) => setOutput(e.target.value)} inputMode="decimal" placeholder="15"
+              className="w-full rounded-md border border-border-input bg-surface-elevated px-2 py-1 text-text focus:outline-none focus:border-accent" />
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <button disabled={!valid} onClick={() => save({ input: num(input), output: num(output) })}
+            className="rounded-md bg-accent px-2.5 py-1 text-bg disabled:opacity-40">Guardar</button>
+          {conv.customPrice && (
+            <button onClick={() => save(null)} className="rounded-md px-2 py-1 text-text-muted hover:text-text">Usar el de Kairos</button>
+          )}
+          <button onClick={() => setEditing(false)} className="ml-auto rounded-md px-2 py-1 text-text-muted hover:text-text">Cancelar</button>
+        </div>
+        <p className="text-[11px] text-text-muted">Se aplica a las respuestas nuevas; las anteriores mantienen el precio con que se calcularon.</p>
+      </div>
+    )
+  }
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-text-muted">
+      {conv.price ? (
+        <span>
+          {conv.model}: {perMillion(conv.price.input)} entrada · {perMillion(conv.price.output)} salida por millón
+          {conv.customPrice && ' (tuyo)'}
+        </span>
+      ) : (
+        <span className="text-warning">Kairos no conoce el precio de {conv.model}</span>
+      )}
+      <button onClick={start} className="ml-auto flex items-center gap-1 underline hover:text-text" aria-label="Editar precio">
+        <Pencil className="h-3 w-3" />
+        {conv.price ? 'editar' : 'añadir'}
+      </button>
+    </div>
   )
 }
 
@@ -142,7 +216,7 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
     refetchInterval: open ? 15_000 : 60_000,
   })
   const { data: ctx } = useQuery({
-    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autoCompact],
+    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autocompactTokens, settings.autoCompact, settings.savingMode],
     queryFn: () => conversationContext(conversationId!),
     enabled: open && !!conversationId,
   })
@@ -216,6 +290,17 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
         ) : (
           label && <span className="text-text-muted">{label}</span>
         )}
+        {data?.conversation && data.conversation.cost > 0 ? (
+          <span className="flex items-center gap-1 border-l border-border pl-3" title="Lo que lleva gastado esta conversación (precios públicos de la API)">
+            <span className="font-medium tabular-nums text-text">{formatCost(data.conversation.cost)}</span>
+            <span className="text-text-muted">este chat</span>
+          </span>
+        ) : data && data.costMonth > 0 ? (
+          <span className="flex items-center gap-1 border-l border-border pl-3">
+            <span className="font-medium tabular-nums text-text">{formatCost(data.costMonth)}</span>
+            <span className="text-text-muted">este mes</span>
+          </span>
+        ) : null}
         {balance != null && (
           <span className="flex items-center gap-1 border-l border-border pl-3">
             <span className={cn('font-medium tabular-nums', tone(balancePct ?? 1))}>${balance.toFixed(2)}</span>
@@ -237,6 +322,30 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
               <X className="h-4 w-4" />
             </button>
           </div>
+
+          {data && (
+            <section className="space-y-2">
+              <div className="flex items-center text-xs font-medium uppercase tracking-wider text-text-muted">
+                Gasto estimado
+                {data.savingMode && (
+                  <span className="ml-auto flex items-center gap-1 normal-case tracking-normal text-accent"><Leaf className="h-3 w-3" /> Modo ahorro</span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg bg-surface px-3 py-2">
+                  <div className="text-text-muted">Hoy</div>
+                  <div className="text-text font-medium tabular-nums">{formatCost(data.costToday)}</div>
+                </div>
+                <div className="rounded-lg bg-surface px-3 py-2">
+                  <div className="text-text-muted">Este mes</div>
+                  <div className="text-text font-medium tabular-nums">{formatCost(data.costMonth)}</div>
+                </div>
+              </div>
+              {data.unpriced && (
+                <p className="text-[11px] text-text-muted">Algunas respuestas son de modelos sin precio conocido y no suman: añade su precio abajo, en «Esta conversación».</p>
+              )}
+            </section>
+          )}
 
           <section className="space-y-2">
             <div className="text-xs font-medium uppercase tracking-wider text-text-muted">Tu límite mensual</div>
@@ -284,11 +393,21 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
                 <div className="rounded-lg bg-surface px-3 py-2">
                   <div className="text-text-muted">Total gastado</div>
                   <div className="text-text font-medium">{formatTokens(data.conversation.totalTokens)}</div>
+                  <div className="text-text-muted tabular-nums">
+                    {data.conversation.price || data.conversation.cost > 0 ? formatCost(data.conversation.cost) : 'precio desconocido'}
+                  </div>
                 </div>
               </div>
+              {data.conversation.cacheRead > 0 && (
+                <p className="text-[11px] text-text-muted">
+                  {formatTokens(data.conversation.cacheRead)} tokens salieron de la caché de prompts (≈90 % más baratos).
+                </p>
+              )}
+              <PriceRow conv={data.conversation} />
               {ctx && ctx.window > 0 && (() => {
                 const pct = Math.min(100, Math.round((ctx.used / ctx.window) * 100))
                 const at = Math.round(ctx.autocompactAt * 100)
+                const thr = ctx.threshold || Math.round(ctx.window * ctx.autocompactAt)
                 return (
                   <div>
                     <div className="relative h-1.5 rounded-full bg-border-input overflow-hidden">
@@ -297,7 +416,7 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
                     </div>
                     <p className="mt-1 text-[11px] text-text-muted">
                       {pct} % del {ctx.limit && ctx.limit < ctx.modelWindow ? 'límite' : 'contexto del modelo'}
-                      {ctx.autoCompact ? ` · compacta al ${at} %` : ' · autocompact desactivado'}
+                      {ctx.autoCompact ? ` · compacta a los ${formatTokens(thr)}` : ' · autocompact desactivado'}
                       {' · '}
                       <button className="underline hover:text-text" onClick={() => { setOpen(false); useAppStore.getState().openSettings('general') }}>ajustar</button>
                     </p>

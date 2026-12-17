@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Archive, X } from 'lucide-react'
+import { Archive, Leaf, X } from 'lucide-react'
 import { cn } from '../../utils/helpers'
 import { conversationContext } from '../../utils/tauri'
 import { compact } from '../../utils/slashCommands'
@@ -25,7 +25,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
   const isStreaming = useAppStore((s) => s.isStreaming)
 
   const { data: ctx } = useQuery({
-    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autoCompact],
+    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autocompactTokens, settings.autoCompact, settings.savingMode],
     queryFn: () => conversationContext(conversationId!),
     enabled: !!conversationId,
   })
@@ -52,8 +52,10 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
   const values = { messages: used - fixed, fixed, free: ctx.window - used }
   const pct = (n: number) => (n / ctx.window) * 100
   const usedPct = Math.round(pct(used))
-  const at = Math.round(ctx.autocompactAt * 100)
-  const untilCompact = Math.max(0, Math.round(ctx.window * ctx.autocompactAt) - used)
+  const at = Math.round(ctx.autocompactAt * 1000) / 10
+  const threshold = ctx.threshold || Math.round(ctx.window * ctx.autocompactAt)
+  const untilCompact = Math.max(0, threshold - used)
+  const approx = ctx.estimated ? '≈ ' : ''
   const limited = ctx.limit > 0 && ctx.limit < ctx.modelWindow
 
   const bar = (height: string) => (
@@ -71,12 +73,18 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
         className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated transition-colors"
         aria-expanded={open}
         aria-label={`Contexto: ${usedPct} % usado`}
-        title={`Contexto: ${usedPct} % usado`}
+        title={`Contexto: ${approx}${fmt(used)} de ${fmt(ctx.window)} tokens${ctx.autoCompact ? ` · compacta a los ${fmt(threshold)}` : ''}${ctx.savingMode ? ' · modo ahorro' : ''}`}
       >
-        <span className="w-10">{bar('h-1.5')}</span>
-        <span className={cn('tabular-nums text-[11px]', usedPct >= at && ctx.autoCompact ? 'text-warning' : 'text-text-muted')}>
+        <span className="relative w-10">
+          {bar('h-1.5')}
+          {ctx.autoCompact && (
+            <span className="absolute -top-0.5 -bottom-0.5 w-px bg-text-muted" style={{ left: `${at}%` }} aria-hidden="true" />
+          )}
+        </span>
+        <span className={cn('tabular-nums text-[11px]', used >= threshold * 0.9 && ctx.autoCompact ? 'text-warning' : 'text-text-muted')}>
           {usedPct}%
         </span>
+        {ctx.savingMode && <Leaf className="h-3 w-3 text-accent" aria-label="Modo ahorro" />}
       </button>
 
       {open && (
@@ -87,6 +95,11 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
         >
           <div className="flex items-center">
             <span className="font-medium text-text text-sm">Contexto</span>
+            {ctx.savingMode && (
+              <span className="flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-accent">
+                <Leaf className="h-3 w-3" /> Modo ahorro
+              </span>
+            )}
             <button onClick={() => setOpen(false)} className="ml-auto p-1 -m-1 text-text-muted hover:text-text" aria-label="Cerrar">
               <X className="h-4 w-4" />
             </button>
@@ -95,7 +108,9 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
           <div className="space-y-2">
             <div className="flex items-baseline justify-between">
               <span className="text-lg font-semibold text-text tabular-nums">{usedPct} % usado</span>
-              <span className="text-xs text-text-muted tabular-nums">{fmt(used)} / {fmt(ctx.window)}</span>
+              <span className="text-xs text-text-muted tabular-nums" title={ctx.estimated ? 'Estimado: el proveedor aún no ha informado del uso desde el último resumen' : undefined}>
+                {approx}{fmt(used)} / {fmt(ctx.window)}
+              </span>
             </div>
             <div className="relative">
               {bar('h-2')}
@@ -103,7 +118,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
                 <div
                   className="absolute -top-1 -bottom-1 w-0.5 rounded-full bg-text"
                   style={{ left: `${at}%` }}
-                  title={`Se compacta al ${at} %`}
+                  title={`Se compacta a los ${fmt(threshold)} tokens (${at} %)`}
                 />
               )}
             </div>
@@ -125,10 +140,25 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
               ? 'Se llena con cada mensaje. Al acercarse al límite, Kairos resume lo más antiguo para seguir.'
               : ctx.autoCompact
                 ? untilCompact > 0
-                  ? `Faltan ${fmt(untilCompact)} para que Kairos resuma lo más antiguo (al ${at} %).`
+                  ? `Faltan ${fmt(untilCompact)} para que Kairos resuma lo más antiguo (a los ${fmt(threshold)}).`
                   : 'Kairos resumirá lo más antiguo con tu próximo mensaje.'
                 : 'Compactar automáticamente está desactivado.'}
           </p>
+
+          <button
+            onClick={() => updateSettings({ savingMode: !settings.savingMode })}
+            className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-xs hover:bg-surface transition-colors"
+            aria-pressed={!!settings.savingMode}
+          >
+            <Leaf className={cn('h-3.5 w-3.5 flex-shrink-0', settings.savingMode ? 'text-accent' : 'text-text-muted')} />
+            <span className="flex-1">
+              <span className="block text-text">Modo ahorro</span>
+              <span className="block text-[11px] text-text-muted">Respuestas cortas y resultados antiguos plegados</span>
+            </span>
+            <span className={cn('rounded-full px-2 py-0.5 text-[11px]', settings.savingMode ? 'bg-accent/15 text-accent' : 'bg-surface text-text-muted')}>
+              {settings.savingMode ? 'Activado' : 'Desactivado'}
+            </span>
+          </button>
 
           <div className="flex items-center gap-2 border-t border-border pt-3">
             <label className="text-xs text-text-muted" htmlFor="context-limit">Límite</label>

@@ -250,6 +250,12 @@ pub struct TokenUsage {
     /// Tokens de entrada guardados en caché en esta petición.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cache_write: u64,
+    /// De `input`, lo que ocupan las instrucciones y las herramientas (estimado por Kairos).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fixed: u64,
+    /// Coste en USD: el que informa el proveedor (OpenRouter) o el que calcula Kairos con su tabla de precios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -795,6 +801,10 @@ impl AiProvider for OpenAiCompatProvider {
         if matches!(self.kind, ProviderType::OpenAI | ProviderType::OpenRouter) {
             body["stream_options"] = json!({ "include_usage": true });
         }
+        if self.kind == ProviderType::OpenRouter {
+            // OpenRouter informa del coste real de cada petición.
+            body["usage"] = json!({ "include": true });
+        }
         if self.kind == ProviderType::OpenAI {
             body["max_completion_tokens"] = json!(request.max_tokens);
         } else {
@@ -858,7 +868,15 @@ impl AiProvider for OpenAiCompatProvider {
             if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
                 let input = u["prompt_tokens"].as_u64().unwrap_or(0);
                 let output = u["completion_tokens"].as_u64().unwrap_or(0);
-                result.usage = Some(TokenUsage { input, output, total: input + output, ..Default::default() });
+                result.usage = Some(TokenUsage {
+                    input,
+                    output,
+                    total: input + output,
+                    // prompt_tokens ya incluye los servidos desde la caché.
+                    cache_read: u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0),
+                    cost: u["cost"].as_f64(),
+                    ..Default::default()
+                });
             }
             Ok(true)
         })
@@ -1025,11 +1043,13 @@ impl AiProvider for GoogleProvider {
             }
             if let Some(u) = v.get("usageMetadata") {
                 let input = u["promptTokenCount"].as_u64().unwrap_or(0);
-                let output = u["candidatesTokenCount"].as_u64().unwrap_or(0);
+                // El razonamiento (thoughts) se cobra como salida.
+                let output = u["candidatesTokenCount"].as_u64().unwrap_or(0) + u["thoughtsTokenCount"].as_u64().unwrap_or(0);
                 result.usage = Some(TokenUsage {
                     input,
                     output,
-                    total: u["totalTokenCount"].as_u64().unwrap_or(input + output),
+                    total: input + output,
+                    cache_read: u["cachedContentTokenCount"].as_u64().unwrap_or(0),
                     ..Default::default()
                 });
             }

@@ -29,6 +29,17 @@ export const CONTEXT_LIMITS = [
   { value: 500000, label: '500k tokens' },
 ]
 
+/** Tokens a los que se compacta sola la conversación (0 = usar un porcentaje). */
+export const AUTOCOMPACT_TOKENS = [
+  { value: 50000, label: '50k tokens' },
+  { value: 100000, label: '100k tokens' },
+  { value: 150000, label: '150k tokens' },
+  { value: 175000, label: '175k tokens (recomendado)' },
+  { value: 250000, label: '250k tokens' },
+  { value: 400000, label: '400k tokens' },
+  { value: 0, label: 'Un porcentaje del límite' },
+]
+
 /** Ancho máximo del chat según el ajuste. */
 export const CHAT_WIDTHS: Record<string, string> = { narrow: '40rem', normal: '48rem', wide: '72rem' }
 
@@ -84,6 +95,9 @@ export function useSettings() {
     onSuccess: (newSettings) => {
       updateSettingsStore(newSettings)
       queryClient.invalidateQueries({ queryKey: ['settings'] })
+      // El contexto (umbral de compactado, modo ahorro) y el gasto dependen de los ajustes.
+      queryClient.invalidateQueries({ queryKey: ['context'] })
+      queryClient.invalidateQueries({ queryKey: ['usage'] })
     },
   })
 

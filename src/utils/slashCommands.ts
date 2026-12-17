@@ -2,7 +2,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   Plus, Cpu, FolderOpen, Pencil, Pin, FileDown, Printer, Trash2, BookText, Settings, UserRound,
   KeyRound, Wrench, Keyboard, Plug, Sparkles, Palette, ShieldCheck, Columns3, Type, Bell, Download,
-  RefreshCw, Archive, Gauge, FileText, Search, ScanSearch, Feather, Wand2,
+  RefreshCw, Archive, Gauge, FileText, Search, ScanSearch, Feather, Wand2, Leaf,
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import { useToastStore } from '../components/ui/Toast'
@@ -46,6 +46,8 @@ async function setSetting(updates: SettingsUpdate, done: string) {
     const s = await updateSettings(updates)
     useAppStore.getState().setSettings(s)
     queryClient.setQueryData(['settings'], s)
+    queryClient.invalidateQueries({ queryKey: ['context'] })
+    queryClient.invalidateQueries({ queryKey: ['usage'] })
     toast('success', done)
   } catch (e) {
     toast('error', 'No se pudo cambiar el ajuste', typeof e === 'string' ? e : String(e))
@@ -135,26 +137,33 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       const pct = c.window ? Math.round((c.used / c.window) * 100) : 0
       toast('info', `Contexto: ${fmt(c.used)} de ${fmt(c.window)} tokens (${pct} %)`,
         `${c.model}${c.limit && c.limit < c.modelWindow ? ` · límite ${fmt(c.limit)} de ${fmt(c.modelWindow)}` : ''}` +
-        ` · autocompact ${c.autoCompact ? `al ${Math.round(c.autocompactAt * 100)} %` : 'desactivado'}` +
+        ` · autocompact ${c.autoCompact ? `a los ${fmt(c.threshold)} tokens` : 'desactivado'}` +
+        (c.estimated ? ' · estimado' : '') + (c.savingMode ? ' · modo ahorro' : '') +
         (c.memoryFile ? ` · usando ${c.memoryFile}` : ''))
     } },
   { name: 'autocompact', aliases: ['autocompactar'], description: 'Compactar solo al llenarse el contexto', icon: Archive,
     args: [
       { value: 'si', label: 'Activar' },
       { value: 'no', label: 'Desactivar' },
-      { value: '60', label: 'Compactar al 60 % del contexto' },
-      { value: '70', label: 'Compactar al 70 %' },
-      { value: '80', label: 'Compactar al 80 % (por defecto)' },
-      { value: '90', label: 'Compactar al 90 %' },
+      { value: '175k', label: 'Compactar a los 175k tokens (por defecto)' },
+      { value: '100k', label: 'Compactar a los 100k tokens' },
+      { value: '70%', label: 'Compactar al 70 % del contexto' },
+      { value: '90%', label: 'Compactar al 90 % del contexto' },
     ],
     run: (arg) => {
+      const tk = /^(\d+(?:[.,]\d+)?)\s*k$/i.exec(arg) ?? (/^\d{4,}$/.test(arg) ? [arg, String(Number(arg) / 1000)] : null)
+      if (tk) {
+        const n = Math.round(parseFloat(tk[1].replace(',', '.')) * 1000)
+        if (n < 8000) return toast('info', 'Mínimo 8k tokens')
+        return setSetting({ autoCompact: true, autocompactTokens: n }, `Autocompact a los ${fmt(n)} tokens`)
+      }
       const n = Number(arg.replace('%', ''))
       if (arg && Number.isFinite(n)) {
         if (n < 50 || n > 95) return toast('info', 'Elige un porcentaje entre 50 y 95')
-        return setSetting({ autoCompact: true, autocompactPercent: Math.round(n) }, `Autocompact al ${Math.round(n)} %`)
+        return setSetting({ autoCompact: true, autocompactTokens: 0, autocompactPercent: Math.round(n) }, `Autocompact al ${Math.round(n)} %`)
       }
       const on = ['si', 'sí', 'on', 'true'].includes(arg) ? true : ['no', 'off', 'false'].includes(arg) ? false : null
-      return on === null ? toast('info', 'Escribe si, no o un porcentaje') : setSetting({ autoCompact: on }, on ? 'Autocompact activado' : 'Autocompact desactivado')
+      return on === null ? toast('info', 'Escribe si, no, tokens (175k) o un porcentaje (80%)') : setSetting({ autoCompact: on }, on ? 'Autocompact activado' : 'Autocompact desactivado')
     } },
   { name: 'limite', aliases: ['context-limit', 'limite-contexto', 'límite'], description: 'Hasta cuánto contexto puede usar cada conversación', icon: Gauge,
     args: [
@@ -172,6 +181,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       const n = Math.round(parseFloat(m[1].replace(',', '.')) * (m[2] === 'm' ? 1_000_000 : m[2] === 'k' ? 1000 : 1))
       if (n < 4000) return toast('info', 'Mínimo 4k tokens')
       return setSetting({ contextLimit: n }, `Límite de contexto: ${fmt(n)} tokens`)
+    } },
+  { name: 'ahorro', aliases: ['saving', 'caveman', 'eco'], description: 'Modo ahorro: gastar los mínimos tokens posibles', icon: Leaf,
+    args: [
+      { value: 'si', label: 'Activar' },
+      { value: 'no', label: 'Desactivar' },
+    ],
+    run: (arg) => {
+      const cur = useAppStore.getState().settings.savingMode ?? false
+      const on = ['si', 'sí', 'on', 'true'].includes(arg) ? true : ['no', 'off', 'false'].includes(arg) ? false : !cur
+      return setSetting({ savingMode: on }, on ? 'Modo ahorro activado' : 'Modo ahorro desactivado')
     } },
   { name: 'cost', aliases: ['uso', 'usage', 'coste'], description: 'Tokens gastados y saldo de tu cuenta', icon: Gauge,
     run: () => emit('kairos:open-usage') },

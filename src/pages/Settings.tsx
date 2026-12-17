@@ -6,7 +6,7 @@ import {
   Brain, Zap, Globe, Settings, RefreshCw, Edit2, CheckCircle, X, Wrench,
 } from 'lucide-react'
 import { SHORTCUTS } from '../hooks/useShortcuts'
-import { CONTEXT_LIMITS } from '../hooks/useSettings'
+import { CONTEXT_LIMITS, AUTOCOMPACT_TOKENS } from '../hooks/useSettings'
 import { Button, Input, Select, Modal } from '@/components/ui'
 import { useAppStore } from '@/stores/appStore'
 import { useProviders } from '@/hooks'
@@ -156,10 +156,32 @@ export function SettingsPage() {
               onChange={(checked) => updateSettings({ notifyOnDone: checked })}
             />
           </div>
+          <div className="rounded-xl border border-accent/30 bg-accent/5 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-medium text-text">Modo ahorro</p>
+                <p className="text-sm text-text-muted">Gasta los mínimos tokens posibles sin perder calidad en el trabajo</p>
+              </div>
+              <Switch
+                checked={settings.savingMode ?? false}
+                onChange={(checked) => updateSettings({ savingMode: checked })}
+              />
+            </div>
+            <ul className="text-xs text-text-muted leading-relaxed list-disc pl-4 space-y-0.5">
+              <li>Respuestas al grano, estilo «caveman»: sin saludos ni relleno; el código, los comandos y los errores, intactos.</li>
+              <li>Los resultados de herramientas de turnos anteriores se pliegan (principio y errores) y las salidas muy largas se recortan.</li>
+              <li>Lee solo lo necesario y no repite lecturas; sin la llamada extra para poner título a los chats.</li>
+              <li>Resúmenes de compactación más densos. Ignora el estilo de respuesta.</li>
+            </ul>
+          </div>
           <div className="flex items-center justify-between">
             <div>
               <p className="font-medium text-text">Compactar automáticamente</p>
-              <p className="text-sm text-text-muted">Al llegar al {settings.autocompactPercent ?? 80} % del contexto, Kairos resume lo anterior y sigue (como /compact)</p>
+              <p className="text-sm text-text-muted">
+                {(settings.autocompactTokens ?? 175000) > 0
+                  ? `Al llegar a ${((settings.autocompactTokens ?? 175000) / 1000).toLocaleString('es')}k tokens, Kairos resume lo anterior y sigue (como /compact)`
+                  : `Al llegar al ${settings.autocompactPercent ?? 88} % del contexto, Kairos resume lo anterior y sigue (como /compact)`}
+              </p>
             </div>
             <Switch
               checked={settings.autoCompact ?? true}
@@ -181,24 +203,40 @@ export function SettingsPage() {
           </div>
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="font-medium text-text">Compactar al llegar al</p>
-              <p className="text-sm text-text-muted">Porcentaje de ese límite en el que Kairos resume la conversación</p>
+              <p className="font-medium text-text">Compactar al llegar a</p>
+              <p className="text-sm text-text-muted">Tokens de la conversación a los que Kairos la resume (175 000 de 200 000 por defecto). En modelos con menos contexto, al 87,5 % de su contexto</p>
             </div>
-            <div className="flex items-center gap-3 flex-shrink-0">
-              <input
-                type="range"
-                min={50}
-                max={95}
-                step={5}
-                value={settings.autocompactPercent ?? 80}
-                disabled={!(settings.autoCompact ?? true)}
-                onChange={(e) => updateSettings({ autocompactPercent: Number(e.target.value) })}
-                className="w-32 accent-accent disabled:opacity-40"
-                aria-label="Porcentaje para compactar"
-              />
-              <span className="w-10 text-right text-sm tabular-nums text-text">{settings.autocompactPercent ?? 80} %</span>
-            </div>
+            <select
+              value={settings.autocompactTokens ?? 175000}
+              disabled={!(settings.autoCompact ?? true)}
+              onChange={(e) => updateSettings({ autocompactTokens: Number(e.target.value) })}
+              className="rounded-lg border border-border-input bg-surface px-3 py-1.5 text-sm text-text disabled:opacity-40"
+            >
+              {AUTOCOMPACT_TOKENS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
           </div>
+          {(settings.autocompactTokens ?? 175000) === 0 && (
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-medium text-text">Compactar al llegar al</p>
+                <p className="text-sm text-text-muted">Porcentaje del límite de contexto en el que Kairos resume la conversación</p>
+              </div>
+              <div className="flex items-center gap-3 flex-shrink-0">
+                <input
+                  type="range"
+                  min={50}
+                  max={95}
+                  step={1}
+                  value={settings.autocompactPercent ?? 88}
+                  disabled={!(settings.autoCompact ?? true)}
+                  onChange={(e) => updateSettings({ autocompactPercent: Number(e.target.value) })}
+                  className="w-32 accent-accent disabled:opacity-40"
+                  aria-label="Porcentaje para compactar"
+                />
+                <span className="w-10 text-right text-sm tabular-nums text-text">{settings.autocompactPercent ?? 88} %</span>
+              </div>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="font-medium text-text">Estilo de respuesta</p>

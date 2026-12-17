@@ -4,6 +4,7 @@
 mod commands;
 mod database;
 mod keyring;
+mod pricing;
 mod providers;
 mod tools;
 

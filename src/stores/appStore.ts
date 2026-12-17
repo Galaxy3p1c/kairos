@@ -156,8 +156,11 @@ const defaultSettings: Settings = {
   notifyOnDone: true,
   autoCompact: true,
   responseStyle: 'normal',
-  contextLimit: 0,
-  autocompactPercent: 80,
+  contextLimit: 200000,
+  autocompactPercent: 88,
+  autocompactTokens: 175000,
+  savingMode: false,
+  modelPrices: {},
 }
 
 export type AppView = 'chat' | 'code' | 'connectors' | 'skills' | 'settings' | 'onboarding'

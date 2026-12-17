@@ -1,5 +1,5 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
-import { cn, formatRelativeTime } from '../../utils/helpers'
+import { cn, formatCost, formatRelativeTime } from '../../utils/helpers'
 import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown, ArrowDown, FileText } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { startNewConversation, folderName } from '../../utils/newConversation'
@@ -16,7 +16,7 @@ import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
-import type { StoredAttachment, ToolCall, ToolResult } from '../../types'
+import type { StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
 
 interface MessageProps {
   message: {
@@ -27,9 +27,11 @@ interface MessageProps {
     attachments?: StoredAttachment[]
     toolCalls?: ToolCall[]
     toolResults?: ToolResult[]
-    tokens?: { input: number; output: number; total: number; cacheRead?: number }
+    tokens?: TokenUsage
     createdAt: number
   }
+  /** Tokens y coste de toda la respuesta (todas sus rondas de herramientas). */
+  turnTokens?: TurnTokens
   isStreaming?: boolean
   /** Continúa la respuesta anterior (no repite avatar ni cabecera). */
   continued?: boolean
@@ -43,7 +45,9 @@ interface MessageProps {
   onCopy?: (content: string) => void
 }
 
-export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy, turnChanges = [] }: MessageProps) {
+export interface TurnTokens { total: number; input: number; cacheRead: number; cost: number | null; rounds: number }
+
+export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy, turnChanges = [], turnTokens }: MessageProps) {
   const [showActions, setShowActions] = useState(false)
   const [copied, setCopied] = useState(false)
   const messageRef = useRef<HTMLDivElement>(null)
@@ -121,14 +125,19 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
         {!continued && <div className="flex items-baseline gap-2 mb-1">
           <span className="text-sm font-medium text-text">{roleLabels[message.role]}</span>
           <span className="text-xs text-text-muted">{formatRelativeTime(message.createdAt)}</span>
-          {message.tokens && (
+          {turnTokens && turnTokens.total > 0 && (
             <span
-              className="text-xs text-text-muted px-2 py-0.5 bg-surface rounded"
-              title={message.tokens.cacheRead ? `${message.tokens.cacheRead.toLocaleString('es')} tokens de entrada salieron de la caché (≈90 % más baratos)` : undefined}
+              className="text-xs text-text-muted px-2 py-0.5 bg-surface rounded tabular-nums"
+              title={[
+                turnTokens.rounds > 1 ? `${turnTokens.rounds} peticiones al modelo en esta respuesta` : null,
+                turnTokens.cacheRead ? `${turnTokens.cacheRead.toLocaleString('es')} tokens de entrada salieron de la caché (≈90 % más baratos)` : null,
+                turnTokens.cost == null ? 'Precio del modelo desconocido: añádelo en Uso y límites' : null,
+              ].filter(Boolean).join('\n') || undefined}
             >
-              {message.tokens.total.toLocaleString('es')} tokens
-              {!!message.tokens.cacheRead && (
-                <span className="text-accent"> · {Math.round((message.tokens.cacheRead / Math.max(1, message.tokens.input)) * 100)} % en caché</span>
+              {turnTokens.total.toLocaleString('es')} tokens
+              {turnTokens.cost != null && <span className="text-text"> · {formatCost(turnTokens.cost)}</span>}
+              {!!turnTokens.cacheRead && (
+                <span className="text-accent"> · {Math.round((turnTokens.cacheRead / Math.max(1, turnTokens.input)) * 100)} % en caché</span>
               )}
             </span>
           )}
@@ -488,6 +497,28 @@ export function ChatArea() {
     flush()
   }
 
+  // Tokens y coste de cada respuesta completa, en la cabecera de su primer mensaje.
+  const turnTokensByMessage: Record<string, TurnTokens> = {}
+  {
+    let head: string | null = null
+    for (const m of conversationMessages) {
+      if (m.role === 'user' || m.role === 'summary') head = null
+      if (m.role !== 'assistant') continue
+      if (!head) {
+        head = m.id
+        turnTokensByMessage[head] = { total: 0, input: 0, cacheRead: 0, cost: 0, rounds: 0 }
+      }
+      const t = turnTokensByMessage[head]
+      const u = m.tokens
+      if (!u) continue
+      t.total += u.total
+      t.input += u.input
+      t.cacheRead += u.cacheRead ?? 0
+      t.rounds += 1
+      t.cost = t.cost == null || u.cost == null ? null : t.cost + u.cost
+    }
+  }
+
   const handleCopy = (content: string) => {
     navigator.clipboard.writeText(content)
     // Toast notification handled by useToast
@@ -570,6 +601,7 @@ export function ChatArea() {
             onRegenerate={handleRegenerate}
             onCopy={handleCopy}
             turnChanges={turnChangesByMessage[message.id]}
+            turnTokens={turnTokensByMessage[message.id]}
           />
         ))}
 

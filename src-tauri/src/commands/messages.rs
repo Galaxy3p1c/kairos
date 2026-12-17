@@ -1,5 +1,6 @@
 use crate::commands::conversations::{row_to_message, Message, StoredAttachment, MESSAGE_COLUMNS};
 use crate::commands::settings::{self, Settings};
+use crate::pricing::{self, Price};
 use crate::providers::{Block, ChatMessage, ChatRequest, ChatResult, Role, ToolCall, ToolResult};
 use crate::tools::{skills, PermissionMode, ToolRoute, ToolSet};
 use crate::AppState;
@@ -17,6 +18,9 @@ const HISTORY_LIMIT: i64 = 60;
 const MAX_TOKENS: u32 = 8192;
 /// Rondas máximas de herramientas por respuesta.
 const MAX_TOOL_ROUNDS: usize = 25;
+/// Modo ahorro: caracteres máximos de cada resultado de herramienta que se envían al modelo
+/// (el resultado completo se guarda igual en el historial).
+const SAVING_MAX_OUTPUT: usize = 12_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,15 +419,31 @@ Haz cambios pequeños y concretos: usa edit_file para modificar archivos existen
 ejecutando las pruebas, el compilador o el linter del proyecto. No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) \
 sin que el usuario lo pida expresamente. Al terminar, resume qué cambiaste y cómo lo comprobaste.";
 
-/// Instrucciones de sistema que se añaden cuando hay herramientas disponibles.
-/// Lo que el usuario ha contado de sí mismo en su perfil.
-/// Tokens que ocupan el system prompt y las herramientas en la última petición de cada conversación.
+/// Tokens que ocupan el system prompt y las herramientas en la petición en curso de cada conversación
+/// (se guardan también con cada respuesta, en `tokens.fixed`).
 static FIXED_CONTEXT: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, u64>>> =
     once_cell::sync::Lazy::new(Default::default);
 
 /// Estimación de tokens a partir de caracteres (unos 4 por token).
 fn estimate_tokens(chars: usize) -> u64 {
     (chars as u64).div_ceil(4)
+}
+
+/// Tokens aproximados que ocupa un mensaje guardado en el contexto.
+fn estimate_message(m: &Message) -> u64 {
+    let mut chars = m.content.len();
+    for c in m.tool_calls.iter().flatten() {
+        chars += c.name.len() + c.input.to_string().len();
+    }
+    for r in m.tool_results.iter().flatten() {
+        chars += r.content.len();
+    }
+    let mut tokens = estimate_tokens(chars);
+    for a in m.attachments.iter().flatten() {
+        // Una imagen reducida ronda los 1 500 tokens; un archivo de texto, su texto.
+        tokens += if a.is_image() { 1_600 } else { estimate_tokens(a.data.len() * 3 / 4) };
+    }
+    tokens + 4
 }
 
 /// Rowid del último resumen de la conversación (?1), o 0 si no hay.
@@ -462,12 +482,15 @@ fn style_note(style: &str) -> Option<&'static str> {
 
 /// Tamaño de contexto aproximado de un modelo (en tokens) cuando el proveedor no lo dice.
 pub fn context_window(model: &str) -> u64 {
-    let m = model.to_ascii_lowercase();
+    let m = model.to_ascii_lowercase().replace('.', "-");
     if m.contains("gemini") {
         1_000_000
-    } else if m.contains("claude") {
-        200_000
-    } else if m.contains("gpt-4.1") || m.contains("gpt-5") {
+    } else if m.contains("claude") || m.contains("fable") || m.contains("mythos") {
+        // La familia 5 y Opus/Sonnet 4.6 en adelante admiten 1M; los anteriores, 200k.
+        const MILLION: [&str; 9] =
+            ["fable", "mythos", "opus-5", "sonnet-5", "haiku-5", "opus-4-6", "opus-4-7", "opus-4-8", "sonnet-4-6"];
+        if MILLION.iter().any(|x| m.contains(x)) { 1_000_000 } else { 200_000 }
+    } else if m.contains("gpt-4.1") || m.contains("gpt-4-1") || m.contains("gpt-5") {
         400_000
     } else if m.contains("gpt-4o") || m.contains("o1") || m.contains("o3") || m.contains("o4") {
         128_000
@@ -489,8 +512,36 @@ pub fn autocompact_fraction(percent: u32) -> f64 {
     percent.clamp(50, 95) as f64 / 100.0
 }
 
-/// Datos del contexto de una conversación: tokens de la última petición y contexto disponible.
-pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<(u64, u64, String), String> {
+/// Proporción 175 000 / 200 000: con un tope en tokens, en contextos menores se compacta a esta altura.
+const TOKENS_RATIO: f64 = 0.875;
+
+/// Tokens a partir de los cuales se compacta sola la conversación.
+/// Con un tope en tokens (por defecto 175 000) se usa ese, sin pasar del 87,5 % del contexto;
+/// sin tope, el porcentaje del ajuste.
+pub fn autocompact_threshold(window: u64, s: &Settings) -> u64 {
+    if s.autocompact_tokens > 0 {
+        s.autocompact_tokens.min((window as f64 * TOKENS_RATIO) as u64)
+    } else {
+        (window as f64 * autocompact_fraction(s.autocompact_percent)) as u64
+    }
+}
+
+/// Contexto que ocupa una conversación.
+pub struct ContextUsage {
+    /// Tokens que se enviarían ahora (última petición medida + lo añadido después, o estimación).
+    pub used: u64,
+    pub window: u64,
+    pub model: String,
+    /// De `used`, instrucciones y herramientas.
+    pub fixed: u64,
+    /// No hay medida del proveedor: es una estimación por caracteres.
+    pub estimated: bool,
+}
+
+/// Cuánto contexto ocupa la conversación: lo que informó el proveedor en la última respuesta
+/// posterior al último resumen, más lo que se ha añadido después. Si no hay medida (recién
+/// compactada, proveedor que no informa del uso…), se estima a partir del texto.
+pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<ContextUsage, String> {
     let limit = settings::load(state).await.map(|s| s.context_limit).unwrap_or(0);
     let model: String = sqlx::query_scalar("SELECT model_id FROM conversations WHERE id = ?")
         .bind(conversation_id)
@@ -498,19 +549,47 @@ pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<(u
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Conversación no encontrada")?;
-    let tokens: Option<String> = sqlx::query_scalar(&format!(
-        "SELECT tokens_json FROM messages WHERE conversation_id = ?1 AND role = 'assistant' AND tokens_json IS NOT NULL
-         AND rowid > {SINCE_SUMMARY} ORDER BY rowid DESC LIMIT 1"
+    let window = effective_window(&model, limit);
+
+    let rows = sqlx::query(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1
+         AND role IN ('user', 'assistant', 'tool', 'summary') AND rowid >= {SINCE_SUMMARY} ORDER BY rowid"
     ))
+    .bind(conversation_id)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| e.to_string())?;
+    let history: Vec<Message> = rows.iter().filter_map(|r| row_to_message(r).ok()).collect();
+
+    // Instrucciones y herramientas: las de la petición en curso o las guardadas con la última respuesta.
+    let last_fixed: Option<u64> = sqlx::query_scalar(
+        "SELECT CAST(json_extract(tokens_json, '$.fixed') AS INTEGER) FROM messages
+         WHERE conversation_id = ? AND role = 'assistant' AND json_extract(tokens_json, '$.fixed') IS NOT NULL
+         ORDER BY rowid DESC LIMIT 1",
+    )
     .bind(conversation_id)
     .fetch_optional(state.db.pool())
     .await
-    .map_err(|e| e.to_string())?;
-    let used = tokens
-        .and_then(|t| serde_json::from_str::<crate::providers::TokenUsage>(&t).ok())
-        .map(|u| u.input + u.output)
-        .unwrap_or(0);
-    Ok((used, effective_window(&model, limit), model))
+    .map_err(|e| e.to_string())?
+    .flatten()
+    .map(|n: i64| n.max(0) as u64);
+    let fixed_now = FIXED_CONTEXT.lock().get(conversation_id).copied().or(last_fixed).unwrap_or(0);
+
+    // Última respuesta con uso medido (el resumen no cuenta: su uso es el de la llamada que resumió).
+    let measured = history.iter().enumerate().rev().find_map(|(i, m)| {
+        let u = m.tokens.as_ref().filter(|u| m.role == "assistant" && u.input > 0)?;
+        Some((i, u.clone()))
+    });
+    let (used, fixed, estimated) = match measured {
+        Some((i, u)) => {
+            let after: u64 = history[i + 1..].iter().map(estimate_message).sum();
+            let fixed = if u.fixed > 0 { u.fixed } else { fixed_now };
+            (u.input + u.output + after, fixed, false)
+        }
+        None if history.is_empty() => (0, 0, false),
+        None => (fixed_now + history.iter().map(estimate_message).sum::<u64>(), fixed_now, true),
+    };
+    Ok(ContextUsage { used, window, model, fixed: fixed.min(used), estimated })
 }
 
 async fn needs_autocompact(state: &AppState, conversation_id: &str) -> bool {
@@ -519,7 +598,7 @@ async fn needs_autocompact(state: &AppState, conversation_id: &str) -> bool {
         return false;
     }
     match context_usage(state, conversation_id).await {
-        Ok((used, window, _)) => used as f64 >= window as f64 * autocompact_fraction(s.autocompact_percent),
+        Ok(c) => c.used >= autocompact_threshold(c.window, &s),
         Err(_) => false,
     }
 }
@@ -604,16 +683,23 @@ pub async fn compact_internal(state: &AppState, conversation_id: &str, instructi
         ask.push_str(&format!("\n\nInstrucciones del usuario para el resumen: {extra}"));
     }
 
+    let settings = settings::load(state).await.unwrap_or_default();
+    let mut system = COMPACT_PROMPT.to_string();
+    if settings.saving_mode {
+        system.push_str(" Escribe denso: frases cortas, sin relleno ni repeticiones, solo lo necesario para continuar.");
+    }
     let provider = state.providers.get_provider(&provider_id).await.map_err(|e| e.to_string())?;
+    let price = model_price(state, &provider_id, &model, &settings).await;
     let request = ChatRequest {
         model,
-        system: Some(COMPACT_PROMPT.into()),
+        system: Some(system),
         messages: vec![ChatMessage::text(Role::User, ask)],
         max_tokens: MAX_TOKENS,
         temperature: None,
         tools: vec![],
     };
-    let result = provider.stream_chat(request, &mut |_| {}).await.map_err(|e| format!("No se pudo compactar: {e}"))?;
+    let mut result = provider.stream_chat(request, &mut |_| {}).await.map_err(|e| format!("No se pudo compactar: {e}"))?;
+    annotate_usage(&mut result, price.as_ref(), 0);
     if result.content.trim().is_empty() {
         return Err("El modelo devolvió un resumen vacío".into());
     }
@@ -649,6 +735,12 @@ pub struct ContextInfo {
     /// De `used`: lo que ocupan instrucciones y herramientas (estimado) y la conversación.
     pub fixed: u64,
     pub messages: u64,
+    /// Tokens a los que se compacta sola.
+    pub threshold: u64,
+    /// `used` es una estimación (no hay medida del proveedor desde el último resumen).
+    pub estimated: bool,
+    /// Modo ahorro activado.
+    pub saving_mode: bool,
 }
 
 const MEMORY_TEMPLATE: &str = "# Instrucciones para Kairos\n\n\
@@ -688,7 +780,7 @@ pub async fn open_project_memory(
 /// /context: cuánto contexto se está usando.
 #[tauri::command]
 pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_id: String) -> Result<ContextInfo, String> {
-    let (used, window, model) = context_usage(&state, &conversation_id).await?;
+    let c = context_usage(&state, &conversation_id).await?;
     let ws: Option<String> = sqlx::query_scalar("SELECT workspace FROM conversations WHERE id = ?")
         .bind(&conversation_id)
         .fetch_optional(state.db.pool())
@@ -697,16 +789,19 @@ pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_
         .flatten();
     let memory_file = ws.and_then(|w| project_memory(std::path::Path::new(&w)).map(|(f, _)| f.to_string()));
     let s = settings::load(&state).await.unwrap_or_default();
-    let fixed = FIXED_CONTEXT.lock().get(&conversation_id).copied().unwrap_or(0).min(used);
+    let threshold = autocompact_threshold(c.window, &s);
     Ok(ContextInfo {
-        fixed,
-        messages: used - fixed,
-        used,
-        window,
-        model_window: context_window(&model),
-        model,
+        fixed: c.fixed,
+        messages: c.used - c.fixed,
+        used: c.used,
+        window: c.window,
+        model_window: context_window(&c.model),
+        model: c.model,
         auto_compact: s.auto_compact,
-        autocompact_at: autocompact_fraction(s.autocompact_percent),
+        autocompact_at: if c.window > 0 { threshold as f64 / c.window as f64 } else { 1.0 },
+        threshold,
+        estimated: c.estimated,
+        saving_mode: s.saving_mode,
         limit: s.context_limit,
         memory_file,
     })
@@ -729,12 +824,130 @@ fn profile_note(settings: &Settings) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Perfil del usuario (tenlo en cuenta sin mencionarlo salvo que venga a cuento):\n{}", parts.join("\n\n")))
 }
 
+/// Modo ahorro: voz «caveman» (di menos) adaptada al español. Basado en la skill caveman:
+/// la respuesta primero, sin relleno, y todo el contenido técnico intacto.
+const SAVING_PROMPT: &str = "Modo ahorro (cada token cuesta): responde corto, como un cavernícola listo: todo el contenido técnico se queda, solo muere el relleno.\n\
+- Primero la respuesta, luego el motivo y el siguiente paso: «[cosa] [acción] [motivo]. [siguiente paso].»\n\
+- Sin saludos, rodeos, cortesías ni resúmenes finales («Claro», «Voy a», «Espero que te ayude»). Sin «simplemente», «básicamente», «realmente».\n\
+- Palabras cortas; vale usar fragmentos. Los artículos sobran si se entiende a la primera, pero nunca quites «no», «nunca», «solo» ni «excepto». Números y unidades exactos.\n\
+- Una idea por frase: 20 palabras como máximo, en voz activa.\n\
+- Código, comandos, rutas, nombres de API y errores, literales. Al mostrar un cambio de código, solo las líneas cambiadas y 1-2 de contexto, no el archivo entero (salvo que sea nuevo o te lo pidan).\n\
+- Con herramientas: no escribas entre llamadas rutinarias; una línea al empezar una tarea de varios pasos y otra con el resultado al final. Lee solo lo necesario (búsquedas concretas, trozos de archivo, salidas filtradas con head, tail o grep) en vez de archivos o salidas enteras, y no repitas lecturas que ya tienes.\n\
+- Responde en el idioma del usuario. Sin tablas ni emojis decorativos. No menciones este modo ni imites a un cavernícola: si la frase corta no es más clara, usa la normal.\n\
+- Usa frases completas en avisos de seguridad, acciones irreversibles (confírmalas antes), pasos cuyo orden importe o si el usuario está confundido. Lo que se guarda fuera del chat (código, comentarios, commits, documentos) se escribe con normalidad.";
+
+/// Precio del modelo de una conversación (tabla de Kairos o el que haya puesto el usuario).
+async fn model_price(state: &AppState, provider_id: &str, model: &str, settings: &Settings) -> Option<Price> {
+    let kind: String = sqlx::query_scalar("SELECT type FROM providers WHERE id = ?")
+        .bind(provider_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    pricing::lookup(model, &kind, &settings.model_prices)
+}
+
+/// Añade al uso de una respuesta lo que ocupan instrucciones y herramientas y su coste.
+fn annotate_usage(result: &mut ChatResult, price: Option<&Price>, fixed: u64) {
+    if let Some(u) = result.usage.as_mut() {
+        u.fixed = fixed.min(u.input);
+        if u.cost.is_none() {
+            u.cost = price.map(|p| pricing::cost(u, p));
+        }
+    }
+}
+
+/// Marca de un resultado de herramienta ya plegado.
+const FOLD_MARK: &str = "[… resultado plegado para ahorrar contexto";
+
+fn notable(line: &str) -> bool {
+    let l = line.to_lowercase();
+    ["error", "fail", "panic", "warning", "exception", "traceback", "denied"].iter().any(|k| l.contains(k))
+}
+
+fn cut_chars(s: &str, n: usize) -> &str {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+/// Pliega un resultado largo: el principio y las líneas con errores o avisos.
+/// Devuelve None si ya es corto o ya está plegado.
+fn fold_text(text: &str) -> Option<String> {
+    const KEEP: usize = 600;
+    if text.len() <= KEEP * 2 || text.contains(FOLD_MARK) {
+        return None;
+    }
+    let head = cut_chars(text, KEEP);
+    let head = head.rsplit_once('\n').map(|(h, _)| h).filter(|h| h.len() > 100).unwrap_or(head);
+    let flagged: Vec<&str> = text[head.len()..].lines().filter(|l| notable(l)).take(8).map(|l| cut_chars(l.trim(), 200)).collect();
+    let mut out = head.to_string();
+    if !flagged.is_empty() {
+        out.push_str("\n…\n");
+        out.push_str(&flagged.join("\n"));
+    }
+    out.push_str(&format!(
+        "\n{FOLD_MARK}: se omitieron unos {} caracteres; vuelve a usar la herramienta si necesitas el detalle …]",
+        text.len() - head.len()
+    ));
+    Some(out)
+}
+
+/// Pliega los resultados de herramientas de `messages[..until]`.
+fn fold_tool_results(messages: &mut [ChatMessage], until: usize) -> usize {
+    let mut folded = 0;
+    for m in messages.iter_mut().take(until) {
+        for b in m.blocks.iter_mut() {
+            if let Block::ToolResult(r) = b {
+                if let Some(t) = fold_text(&r.content) {
+                    r.content = t;
+                    folded += 1;
+                }
+            }
+        }
+    }
+    folded
+}
+
+/// Recorta una salida de herramienta muy larga (modo ahorro): principio, final y líneas con errores.
+fn shrink_output(text: &str, max: usize) -> Option<String> {
+    let total = text.chars().count();
+    if total <= max || text.contains(FOLD_MARK) {
+        return None;
+    }
+    let head = cut_chars(text, max * 2 / 3);
+    let tail_start = text.char_indices().nth(total - max / 3).map(|(i, _)| i).unwrap_or(text.len());
+    let middle = &text[head.len()..tail_start.max(head.len())];
+    let flagged: Vec<&str> = middle.lines().filter(|l| notable(l)).take(10).map(|l| cut_chars(l.trim(), 200)).collect();
+    let mut out = head.to_string();
+    out.push_str(&format!("\n[… {} caracteres omitidos (modo ahorro) …]\n", middle.len()));
+    if !flagged.is_empty() {
+        out.push_str(&flagged.join("\n"));
+        out.push_str("\n[…]\n");
+    }
+    out.push_str(&text[tail_start.max(head.len())..]);
+    Some(out)
+}
+
+/// Índice del último mensaje escrito por el usuario (no resultados de herramientas).
+fn last_user_turn(messages: &[ChatMessage]) -> usize {
+    messages
+        .iter()
+        .rposition(|m| m.role == Role::User && m.blocks.iter().any(|b| matches!(b, Block::Text(_) | Block::Image { .. })))
+        .unwrap_or(0)
+}
+
 fn tools_system_note(settings: &Settings, tools: &ToolSet) -> String {
+    // Solo la fecha (sin la hora): así el system prompt no cambia en cada mensaje y la caché
+    // de prompts del proveedor sigue sirviendo todo el historial a ~10 % del precio.
     let mut note = format!(
-        "Fecha y hora actual: {}. Sistema: {}. Tienes herramientas disponibles; úsalas cuando ayuden a responder mejor \
-         (por ejemplo, busca en la web para datos actuales) y explica brevemente lo que haces.",
-        chrono::Local::now().format("%Y-%m-%d %H:%M"),
-        match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", "linux" => "Linux", other => other }
+        "Fecha de hoy: {}. Sistema: {}. Tienes herramientas disponibles; úsalas cuando ayuden a responder mejor \
+         (por ejemplo, busca en la web para datos actuales){}.",
+        chrono::Local::now().format("%Y-%m-%d"),
+        match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", "linux" => "Linux", other => other },
+        if settings.saving_mode { "" } else { " y explica brevemente lo que haces" }
     );
     if tools.routes.contains_key("read_file") {
         if settings.tool_folders.is_empty() {
@@ -816,7 +1029,9 @@ pub async fn stream_message(
         Ok(msg) => {
             finish(&state, &conversation_id, set_title.clone()).await?;
             // Primera respuesta: el modelo propone un título corto (en segundo plano).
-            if let Some(fallback) = set_title {
+            // En modo ahorro no se hace esa llamada extra: se queda el título del primer mensaje.
+            let saving = settings::load(&state).await.map(|s| s.saving_mode).unwrap_or(false);
+            if let Some(fallback) = set_title.filter(|_| !saving) {
                 spawn_title(app.clone(), conversation_id.clone(), title_job.0, title_job.1, message.content.clone(), msg.content.clone(), fallback);
             }
             emit(StreamEvent::Done { message: msg });
@@ -905,7 +1120,8 @@ async fn run_turn(
             });
         }
     }
-    if let Some(style) = style_note(&settings.response_style) {
+    let style = if settings.saving_mode { Some(SAVING_PROMPT) } else { style_note(&settings.response_style) };
+    if let Some(style) = style {
         request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
             Some(s) => format!("{s}\n\n{style}"),
             None => style.to_string(),
@@ -922,17 +1138,31 @@ async fn run_turn(
     // Cuánto ocupan las instrucciones y las herramientas (para el desglose del contexto).
     let fixed_chars = request.system.as_deref().map_or(0, str::len)
         + serde_json::to_string(&request.tools).map_or(0, |t| t.len());
-    FIXED_CONTEXT.lock().insert(conversation_id.to_string(), estimate_tokens(fixed_chars));
+    let fixed = estimate_tokens(fixed_chars);
+    FIXED_CONTEXT.lock().insert(conversation_id.to_string(), fixed);
+    let price = model_price(state, &prepared_provider_id, &request.model, &settings).await;
+
+    // Modo ahorro: los resultados de herramientas de turnos anteriores se pliegan (el modelo ya
+    // los usó; si los necesita, vuelve a pedirlos). Solo cambia una vez por turno, así que la
+    // caché de prompts sigue sirviendo el resto.
+    if settings.saving_mode {
+        let until = last_user_turn(&request.messages);
+        fold_tool_results(&mut request.messages, until);
+    }
+    // Si dentro de un mismo turno (muchas rondas de herramientas) se llega al límite de
+    // autocompactado, se pliegan los resultados antiguos para poder terminar el trabajo.
+    let threshold = autocompact_threshold(effective_window(&request.model, settings.context_limit), &settings);
 
     for round in 0..=MAX_TOOL_ROUNDS {
         if round == MAX_TOOL_ROUNDS {
             request.tools.clear(); // última vuelta: obligar a responder con texto
         }
         let mut on_delta = |text: &str| emit(StreamEvent::Content { content: text.to_string() });
-        let result = tokio::select! {
+        let mut result = tokio::select! {
             r = provider.stream_chat(request.clone(), &mut on_delta) => r.map_err(|e| e.to_string())?,
             _ = cancel.notified() => return Err("Respuesta detenida".into()),
         };
+        annotate_usage(&mut result, price.as_ref(), fixed);
         if let Some(limits) = &result.limits {
             state.rate_limits.lock().await.insert(prepared_provider_id.clone(), limits.clone());
         }
@@ -1026,7 +1256,30 @@ async fn run_turn(
                 .chain(result.tool_calls.iter().cloned().map(Block::ToolUse))
                 .collect(),
         });
+        if settings.saving_mode {
+            for r in results.iter_mut() {
+                if let Some(t) = shrink_output(&r.content, SAVING_MAX_OUTPUT) {
+                    r.content = t;
+                }
+            }
+        }
         request.messages.push(ChatMessage { role: Role::User, blocks: results.into_iter().map(Block::ToolResult).collect() });
+
+        let used = result.usage.as_ref().map_or(0, |u| u.input + u.output);
+        if settings.auto_compact && threshold > 0 && used >= threshold {
+            // Se conservan enteras las dos últimas rondas de resultados.
+            let recent = request
+                .messages
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, m)| m.blocks.iter().any(|b| matches!(b, Block::ToolResult(_))))
+                .nth(1)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            let n = fold_tool_results(&mut request.messages, recent);
+            tracing::info!("Contexto en {used} tokens (límite {threshold}): {n} resultados plegados");
+        }
     }
     unreachable!()
 }
@@ -1170,9 +1423,18 @@ mod tests {
         assert!(context_window("claude-sonnet-5-5") >= 200_000);
         assert!(context_window("gemini-2.5-pro") >= 1_000_000);
         assert!(style_note("conciso").is_some() && style_note("normal").is_none());
-        assert_eq!(effective_window("claude-sonnet-5-5", 0), 200_000);
+        assert_eq!(effective_window("claude-sonnet-5-5", 0), 1_000_000);
+        assert_eq!(effective_window("claude-haiku-4-5", 0), 200_000);
         assert_eq!(effective_window("claude-sonnet-5-5", 50_000), 50_000);
-        assert_eq!(effective_window("claude-sonnet-5-5", 900_000), 200_000, "no pasa del máximo del modelo");
+        assert_eq!(effective_window("claude-haiku-4-5", 900_000), 200_000, "no pasa del máximo del modelo");
+
+        // Autocompact: 175 000 de 200 000 por defecto; en contextos menores, a la misma altura.
+        let s = Settings::default();
+        assert_eq!(autocompact_threshold(200_000, &s), 175_000);
+        assert_eq!(autocompact_threshold(1_000_000, &s), 175_000);
+        assert_eq!(autocompact_threshold(64_000, &s), 56_000);
+        let pct = Settings { autocompact_tokens: 0, autocompact_percent: 80, ..Settings::default() };
+        assert_eq!(autocompact_threshold(100_000, &pct), 80_000);
         assert_eq!(autocompact_fraction(80), 0.8);
         assert_eq!(autocompact_fraction(10), 0.5);
         assert_eq!(autocompact_fraction(100), 0.95);
@@ -1228,5 +1490,34 @@ mod tests {
         assert!(matches!(&out[2].blocks[0], Block::ToolResult(r) if r.tool_call_id == "a"));
         // "listo" se une con nada; luego "otra" + "sigue" quedan unidos (la llamada "c" se descartó)
         assert_eq!(out[4].blocks.len(), 2);
+    }
+
+    #[test]
+    fn folds_long_tool_results() {
+        let long = format!("cabecera\n{}\nerror: algo falló en la línea 3\n{}", "x".repeat(2000), "y".repeat(2000));
+        let folded = fold_text(&long).unwrap();
+        assert!(folded.len() < 1200, "{}", folded.len());
+        assert!(folded.starts_with("cabecera"));
+        assert!(folded.contains("error: algo falló"));
+        assert!(fold_text(&folded).is_none(), "no se pliega dos veces");
+        assert!(fold_text("corto").is_none());
+
+        let shrunk = shrink_output(&"línea\n".repeat(5000), 1200).unwrap();
+        assert!(shrunk.chars().count() < 1400);
+        assert!(shrink_output("corto", 1200).is_none());
+
+        let result = |c: &str| Block::ToolResult(ToolResult {
+            tool_call_id: "1".into(), name: "read_file".into(), content: c.into(), is_error: false, change: None,
+        });
+        let mut msgs = vec![
+            ChatMessage::text(Role::User, "hola"),
+            ChatMessage { role: Role::User, blocks: vec![result(&long)] },
+            ChatMessage::text(Role::User, "sigue"),
+            ChatMessage { role: Role::User, blocks: vec![result(&long)] },
+        ];
+        let until = last_user_turn(&msgs);
+        assert_eq!(until, 2);
+        assert_eq!(fold_tool_results(&mut msgs, until), 1);
+        assert!(matches!(&msgs[3].blocks[0], Block::ToolResult(r) if r.content == long), "el turno actual queda entero");
     }
 }

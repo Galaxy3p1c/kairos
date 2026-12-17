@@ -148,6 +148,18 @@ export interface TokenUsage {
   /** Tokens de entrada leídos de la caché de prompts (Anthropic). */
   cacheRead?: number
   cacheWrite?: number
+  /** De `input`: instrucciones y herramientas (estimado). */
+  fixed?: number
+  /** Coste en USD de la respuesta. */
+  cost?: number
+}
+
+/** Precio de un modelo en USD por millón de tokens. */
+export interface ModelPrice {
+  input: number
+  output: number
+  cacheRead?: number | null
+  cacheWrite?: number | null
 }
 
 export interface SendMessage {
@@ -261,8 +273,14 @@ export interface Settings {
   responseStyle: ResponseStyle
   /** Tope de contexto en tokens (0 = todo el del modelo). */
   contextLimit: number
-  /** Porcentaje del contexto al que se compacta solo. */
+  /** Porcentaje del contexto al que se compacta solo (si no hay tope en tokens). */
   autocompactPercent: number
+  /** Tokens a partir de los cuales se compacta (0 = usar el porcentaje). */
+  autocompactTokens: number
+  /** Modo ahorro: gastar los mínimos tokens posibles. */
+  savingMode: boolean
+  /** Precios propios por modelo (USD por millón). */
+  modelPrices: Record<string, ModelPrice>
 }
 
 export type ResponseStyle = 'normal' | 'conciso' | 'explicativo' | 'formal'
@@ -279,6 +297,11 @@ export interface ContextInfo {
   fixed: number
   messages: number
   memoryFile?: string | null
+  /** Tokens a los que se compacta sola. */
+  threshold: number
+  /** `used` es una estimación (sin medida del proveedor). */
+  estimated: boolean
+  savingMode: boolean
 }
 
 export interface SettingsUpdate {
@@ -310,6 +333,9 @@ export interface SettingsUpdate {
   responseStyle?: ResponseStyle
   contextLimit?: number
   autocompactPercent?: number
+  autocompactTokens?: number
+  savingMode?: boolean
+  modelPrices?: Record<string, ModelPrice>
 }
 
 export interface TestConnectionResult {
@@ -422,6 +448,19 @@ export interface ProviderUsage {
   rateLimits?: RateLimits | null
   tokensToday: number
   tokensMonth: number
+  costToday: number
+  costMonth: number
+}
+
+export interface ConversationUsage {
+  contextTokens: number
+  totalTokens: number
+  cost: number
+  lastCost?: number | null
+  model: string
+  price?: ModelPrice | null
+  customPrice: boolean
+  cacheRead: number
 }
 
 export interface UsageReport {
@@ -429,8 +468,13 @@ export interface UsageReport {
   monthlyLimit: number
   tokensMonth: number
   monthlyRemaining?: number | null
-  conversation?: { contextTokens: number; totalTokens: number } | null
+  costToday: number
+  costMonth: number
+  /** Hay respuestas de modelos sin precio conocido. */
+  unpriced: boolean
+  conversation?: ConversationUsage | null
   monthStart: number
+  savingMode: boolean
 }
 
 export interface Credits {

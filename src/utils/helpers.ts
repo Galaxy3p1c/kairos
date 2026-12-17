@@ -270,3 +270,8 @@ export async function retryWithBackoff<T>(
   }
   throw lastError!
 }
+/** «$0,0123» con las cifras justas según el importe. */
+export function formatCost(usd: number): string {
+  const digits = usd === 0 ? 2 : usd < 0.01 ? 4 : usd < 1 ? 3 : 2
+  return `$${usd.toLocaleString('es', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+}

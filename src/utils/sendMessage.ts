@@ -71,6 +71,11 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
 
   // Los trozos se agrupan: el texto se pinta como mucho una vez por fotograma.
   let frame = 0
+  // La barrita de contexto y el uso se actualizan con cada ronda, no solo al terminar.
+  const refreshUsage = () => {
+    queryClient.invalidateQueries({ queryKey: ['context'] })
+    queryClient.invalidateQueries({ queryKey: ['usage'] })
+  }
   const flush = () => {
     if (frame) cancelAnimationFrame(frame)
     frame = 0
@@ -81,7 +86,10 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
     cid,
     { content, attachments, replaceFrom: opts.replaceFrom },
     {
-      onUser: (saved) => st().updateMessage(cid, tempUserId, saved),
+      onUser: (saved) => {
+        st().updateMessage(cid, tempUserId, saved)
+        refreshUsage()
+      },
       onChunk: (chunk) => {
         ensurePlaceholder()
         text += chunk
@@ -93,6 +101,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         else st().addMessage(cid, saved)
         current = null
         st().setStreaming(true)
+        refreshUsage()
       },
       onToolApproval: (req) => {
         st().setToolApproval({ ...req, conversationId: cid })
@@ -107,12 +116,14 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         const list = st().messages[cid] ?? []
         const at = list.findIndex((m) => m.id === tempUserId)
         st().setMessages(cid, at >= 0 ? [...list.slice(0, at), summary, ...list.slice(at)] : [...list, summary])
+        refreshUsage()
       },
       onTool: (saved) => {
         flush()
         saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
         st().addMessage(cid, saved)
         ensurePlaceholder()
+        refreshUsage()
       },
       onDone: (final) => {
         flush()
@@ -134,6 +145,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         if (current) st().removeMessage(cid, current)
         st().setStreaming(false)
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
+        refreshUsage()
         // Si el usuario la detuvo, se envía lo que tenía en cola; si falló, se queda en cola.
         if (err === 'Respuesta detenida') sendQueued()
         if (err !== 'Respuesta detenida') {
