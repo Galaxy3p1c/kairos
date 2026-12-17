@@ -70,7 +70,7 @@ pub fn run() {
                 anyhow::Ok(db)
             })?;
 
-            let keyring = Arc::new(KeyringManager::new());
+            let keyring = Arc::new(KeyringManager::new(app.path().app_data_dir()?.join("secrets.json")));
             let providers = ProviderManager::new(db.pool().clone(), keyring.clone());
             let tools = ToolRegistry::new(db.pool().clone(), keyring.clone());
             let skills_dir = app.path().app_data_dir()?.join("skills");

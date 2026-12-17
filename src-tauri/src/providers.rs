@@ -1141,7 +1141,8 @@ mod tests {
 
     fn manager() -> ProviderManager {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().connect_lazy("sqlite::memory:").unwrap();
-        ProviderManager::new(pool, Arc::new(KeyringManager::new()))
+        let secrets = std::env::temp_dir().join(format!("kairos-test-secrets-{}.json", std::process::id()));
+        ProviderManager::new(pool, Arc::new(KeyringManager::new(secrets)))
     }
 
     fn request() -> ChatRequest {

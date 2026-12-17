@@ -51,7 +51,7 @@ Ve a **[Releases](https://github.com/Galaxy3p1c/kairos/releases/latest)** y desc
 ## Primeros pasos
 
 1. Abre Kairos y elige un proveedor: **Anthropic**, **Google**, **OpenRouter**, **OpenAI**, **Ollama** (local) o uno **personalizado** compatible con OpenAI.
-2. Pega tu API key. Se guarda en el llavero del sistema (Llavero de macOS, Administrador de credenciales de Windows o Secret Service en Linux), nunca en texto plano.
+2. Pega tu API key. Se guarda en `secrets.json`, dentro de la carpeta de datos de Kairos, con permisos para que solo tu usuario pueda leerlo (no se pide la contraseña del sistema cada vez). Las claves de versiones anteriores, que estaban en el llavero del sistema, se mueven ahí solas.
 3. Escribe. En **Configuración → Perfil** puedes poner tu nombre, foto y lo que Kairos debe saber de ti.
 
 ## Qué hace
