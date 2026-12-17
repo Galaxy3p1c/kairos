@@ -7,11 +7,49 @@ use tauri::Manager;
 const DB_NAME: &str = "nexus.db";
 
 /// Versión actual del esquema (PRAGMA user_version).
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+}
+
+/// Índice de texto completo de los mensajes del usuario y de Kairos, que se mantiene solo con triggers.
+pub async fn create_search_index(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'")
+            .fetch_optional(&mut *conn)
+            .await?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    sqlx::raw_sql(
+        r#"
+        CREATE VIRTUAL TABLE messages_fts USING fts5(
+            content, conversation_id UNINDEXED,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages
+        WHEN new.role IN ('user', 'assistant') AND COALESCE(new.content, '') <> '' BEGIN
+            INSERT INTO messages_fts(rowid, content, conversation_id) VALUES (new.rowid, new.content, new.conversation_id);
+        END;
+        CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+            DELETE FROM messages_fts WHERE rowid = old.rowid;
+        END;
+        CREATE TRIGGER messages_fts_update AFTER UPDATE OF content ON messages BEGIN
+            DELETE FROM messages_fts WHERE rowid = old.rowid;
+            INSERT INTO messages_fts(rowid, content, conversation_id)
+                SELECT new.rowid, new.content, new.conversation_id
+                WHERE new.role IN ('user', 'assistant') AND COALESCE(new.content, '') <> '';
+        END;
+        INSERT INTO messages_fts(rowid, content, conversation_id)
+            SELECT rowid, content, conversation_id FROM messages
+            WHERE role IN ('user', 'assistant') AND COALESCE(content, '') <> '';
+        "#,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 impl Database {
@@ -105,6 +143,21 @@ impl Database {
             sqlx::query("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
                 .execute(&mut *conn)
                 .await?;
+        }
+
+        // v5: adjuntos (imágenes y archivos) guardados con el mensaje.
+        let msg_cols: Vec<String> = sqlx::query("SELECT name FROM pragma_table_info('messages')")
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| r.get("name"))
+            .collect();
+        if !msg_cols.iter().any(|c| c == "attachments_json") {
+            sqlx::query("ALTER TABLE messages ADD COLUMN attachments_json TEXT").execute(&mut *conn).await?;
+        }
+        // v5: índice de búsqueda en los mensajes (sin distinguir mayúsculas ni tildes).
+        if let Err(e) = create_search_index(&mut conn).await {
+            tracing::warn!("Sin índice de búsqueda: {e}");
         }
 
         // Versiones antiguas guardaban el tipo de proveedor como número.

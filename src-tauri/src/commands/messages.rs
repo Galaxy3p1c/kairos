@@ -1,4 +1,4 @@
-use crate::commands::conversations::{row_to_message, Message, MESSAGE_COLUMNS};
+use crate::commands::conversations::{row_to_message, Message, StoredAttachment, MESSAGE_COLUMNS};
 use crate::commands::settings::{self, Settings};
 use crate::providers::{Block, ChatMessage, ChatRequest, ChatResult, Role, ToolCall, ToolResult};
 use crate::tools::{skills, PermissionMode, ToolRoute, ToolSet};
@@ -110,7 +110,28 @@ async fn prepare(
         .map_err(|e| e.to_string())?;
     }
 
-    let user_msg = insert_message(state, conversation_id, "user", &message.content, None, None, None).await?;
+    let mut user_msg = insert_message(state, conversation_id, "user", &message.content, None, None, None).await?;
+    // Los adjuntos se guardan con el mensaje: se ven en el chat y siguen en el contexto de los turnos siguientes.
+    let stored: Vec<StoredAttachment> = message
+        .attachments
+        .iter()
+        .flatten()
+        .map(|a| StoredAttachment {
+            name: a.name.clone(),
+            mime_type: a.mime_type.clone(),
+            data: a.data.split_once("base64,").map(|(_, b)| b).unwrap_or(&a.data).trim().to_string(),
+        })
+        .collect();
+    if !stored.is_empty() {
+        let json = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
+        sqlx::query("UPDATE messages SET attachments_json = ? WHERE id = ?")
+            .bind(&json)
+            .bind(&user_msg.id)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| e.to_string())?;
+        user_msg.attachments = Some(stored);
+    }
 
     // Solo lo posterior al último resumen (/compact): lo anterior ya está resumido en él.
     let rows = sqlx::query(&format!(
@@ -124,19 +145,7 @@ async fn prepare(
     .await
     .map_err(|e| e.to_string())?;
     let history: Vec<Message> = rows.iter().rev().filter_map(|r| row_to_message(r).ok()).collect();
-    let mut messages = build_history(&history);
-
-    // Los adjuntos de texto se añaden al último mensaje (solo para esta petición).
-    if let (Some(atts), Some(last)) = (&message.attachments, messages.last_mut()) {
-        for att in atts {
-            let extra = if att.mime_type.starts_with("text/") || att.mime_type == "application/json" {
-                format!("\n\n--- Archivo: {} ---\n{}", att.name, decode_text(&att.data))
-            } else {
-                format!("\n\n[Adjunto no soportado todavía: {}]", att.name)
-            };
-            last.blocks.push(Block::Text(extra));
-        }
-    }
+    let messages = build_history(&history);
 
     let set_title = title.filter(|t| !t.trim().is_empty()).is_none().then(|| make_title(&message.content));
 
@@ -181,8 +190,15 @@ fn build_history(history: &[Message]) -> Vec<ChatMessage> {
                 ),
             ),
             "user" => {
+                let mut blocks = Vec::new();
                 if !m.content.trim().is_empty() {
-                    push_merged(&mut out, ChatMessage::text(Role::User, m.content.clone()));
+                    blocks.push(Block::Text(m.content.clone()));
+                }
+                for att in m.attachments.iter().flatten() {
+                    blocks.push(attachment_block(att));
+                }
+                if !blocks.is_empty() {
+                    push_merged(&mut out, ChatMessage { role: Role::User, blocks });
                 }
             }
             "assistant" => {
@@ -222,7 +238,8 @@ fn build_history(history: &[Message]) -> Vec<ChatMessage> {
     }
     // Debe empezar por un mensaje del usuario que no sea un resultado de herramienta.
     while let Some(first) = out.first() {
-        let starts_ok = first.role == Role::User && first.blocks.iter().all(|b| matches!(b, Block::Text(_)));
+        let starts_ok =
+            first.role == Role::User && first.blocks.iter().all(|b| matches!(b, Block::Text(_) | Block::Image { .. }));
         if starts_ok {
             break;
         }
@@ -236,6 +253,17 @@ fn push_merged(out: &mut Vec<ChatMessage>, msg: ChatMessage) {
     match out.last_mut() {
         Some(last) if last.role == msg.role => last.blocks.extend(msg.blocks),
         _ => out.push(msg),
+    }
+}
+
+/// Bloque para un adjunto: las imágenes van como imagen; los archivos de texto, como texto.
+fn attachment_block(att: &StoredAttachment) -> Block {
+    if att.is_image() {
+        Block::Image { media_type: att.mime_type.clone(), data: att.data.clone() }
+    } else if att.mime_type.starts_with("text/") || att.mime_type == "application/json" {
+        Block::Text(format!("--- Archivo: {} ---\n{}", att.name, decode_text(&att.data)))
+    } else {
+        Block::Text(format!("[Adjunto no soportado todavía: {}]", att.name))
     }
 }
 
@@ -1079,7 +1107,27 @@ mod tests {
 
     use super::*;
 
-    fn msg(role: &str, content: &str, calls: Option<Vec<&str>>, results: Option<Vec<&str>>) -> Message {
+#[test]
+    fn images_go_into_history() {
+        let mut m = msg("user", "¿Qué es esto?", None, None);
+        m.attachments = Some(vec![
+            StoredAttachment { name: "a.png".into(), mime_type: "image/png".into(), data: "iVBOR".into() },
+            StoredAttachment { name: "n.txt".into(), mime_type: "text/plain".into(), data: "aG9sYQ==".into() },
+        ]);
+        let only_image = {
+            let mut m = msg("user", "", None, None);
+            m.attachments = Some(vec![StoredAttachment { name: "b.jpg".into(), mime_type: "image/jpeg".into(), data: "/9j/".into() }]);
+            m
+        };
+        let out = build_history(&[m, msg("assistant", "Un gato", None, None), only_image]);
+        assert_eq!(out.len(), 3);
+        assert!(matches!(&out[0].blocks[1], Block::Image { media_type, data } if media_type == "image/png" && data == "iVBOR"));
+        assert!(matches!(&out[0].blocks[2], Block::Text(t) if t.contains("n.txt") && t.contains("hola")));
+        // Un mensaje solo con imagen también cuenta.
+        assert!(matches!(&out[2].blocks[0], Block::Image { .. }));
+    }
+
+        fn msg(role: &str, content: &str, calls: Option<Vec<&str>>, results: Option<Vec<&str>>) -> Message {
         Message {
             id: Uuid::new_v4().to_string(),
             conversation_id: "c".into(),
@@ -1096,6 +1144,7 @@ mod tests {
                     .map(|id| ToolResult { tool_call_id: id.into(), name: "t".into(), content: "ok".into(), is_error: false, change: None })
                     .collect()
             }),
+            attachments: None,
             created_at: 0,
         }
     }

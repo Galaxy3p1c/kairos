@@ -201,6 +201,8 @@ pub struct FileChange {
 #[derive(Debug, Clone)]
 pub enum Block {
     Text(String),
+    /// Imagen en base64 (sin el prefijo `data:`).
+    Image { media_type: String, data: String },
     ToolUse(ToolCall),
     ToolResult(ToolResult),
 }
@@ -338,6 +340,34 @@ pub trait AiProvider: Send + Sync {
     async fn credits(&self) -> Result<Option<Credits>> {
         Ok(None)
     }
+    /// Pasa a texto un audio WAV (dictado por voz). `language`: código como "es".
+    async fn transcribe(&self, _wav: &[u8], _language: &str) -> Result<String> {
+        bail!("Este proveedor no puede transcribir audio")
+    }
+}
+
+/// Modelos usados para el dictado por voz.
+const TRANSCRIBE_GEMINI: &str = "gemini-2.5-flash";
+const TRANSCRIBE_OPENROUTER: &str = "google/gemini-2.5-flash";
+const TRANSCRIBE_OPENAI: &str = "gpt-4o-mini-transcribe";
+
+/// Tipos de proveedor que pueden transcribir audio, por orden de preferencia.
+pub fn can_transcribe(kind: ProviderType) -> bool {
+    matches!(kind, ProviderType::Google | ProviderType::OpenAI | ProviderType::OpenRouter | ProviderType::Custom)
+}
+
+/// Instrucción para transcribir con modelos de chat (Gemini, OpenRouter).
+fn transcribe_prompt(language: &str) -> String {
+    format!(
+        "Transcribe literalmente este audio dictado por el usuario (idioma principal: {language}). \
+         Devuelve solo el texto transcrito, con la puntuación correcta, sin comillas, comentarios ni traducciones. \
+         Si no se entiende nada, devuelve una cadena vacía."
+    )
+}
+
+/// Limpia la respuesta de una transcripción hecha con un modelo de chat.
+fn clean_transcript(text: &str) -> String {
+    text.trim().trim_matches(|c| c == '"' || c == '«' || c == '»').trim().to_string()
 }
 
 
@@ -440,6 +470,10 @@ impl AnthropicProvider {
             .filter_map(|b| match b {
                 Block::Text(t) if t.trim().is_empty() => None,
                 Block::Text(t) => Some(json!({ "type": "text", "text": t })),
+                Block::Image { media_type, data } => Some(json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": media_type, "data": data },
+                })),
                 Block::ToolUse(c) => Some(json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.input })),
                 Block::ToolResult(r) => Some(json!({
                     "type": "tool_result",
@@ -634,7 +668,26 @@ impl OpenAiCompatProvider {
                     _ => None,
                 })
                 .collect();
+            let images: Vec<Value> = m
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Image { media_type, data } => Some(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{media_type};base64,{data}") },
+                    })),
+                    _ => None,
+                })
+                .collect();
             match m.role {
+                Role::User if !images.is_empty() => {
+                    let mut parts = Vec::new();
+                    if !text.trim().is_empty() {
+                        parts.push(json!({ "type": "text", "text": text }));
+                    }
+                    parts.extend(images);
+                    out.push(json!({ "role": "user", "content": parts }));
+                }
                 Role::User if !text.trim().is_empty() || results.is_empty() => {
                     out.push(json!({ "role": "user", "content": text }));
                 }
@@ -654,6 +707,42 @@ impl OpenAiCompatProvider {
 
 #[async_trait]
 impl AiProvider for OpenAiCompatProvider {
+    async fn transcribe(&self, wav: &[u8], language: &str) -> Result<String> {
+        use base64::Engine;
+        match self.kind {
+            // OpenRouter: un modelo de chat que entiende audio.
+            ProviderType::OpenRouter => {
+                let body = json!({
+                    "model": TRANSCRIBE_OPENROUTER,
+                    "temperature": 0,
+                    "messages": [{ "role": "user", "content": [
+                        { "type": "text", "text": transcribe_prompt(language) },
+                        { "type": "input_audio", "input_audio": {
+                            "data": base64::engine::general_purpose::STANDARD.encode(wav), "format": "wav" } },
+                    ]}],
+                });
+                let resp = send_checked(self.request(reqwest::Method::POST, "/chat/completions").json(&body)).await?;
+                let v: Value = resp.json().await?;
+                Ok(clean_transcript(v["choices"][0]["message"]["content"].as_str().unwrap_or_default()))
+            }
+            // OpenAI y servidores compatibles: endpoint de transcripción.
+            ProviderType::OpenAI | ProviderType::Custom => {
+                let model = if self.kind == ProviderType::OpenAI { TRANSCRIBE_OPENAI } else { "whisper-1" };
+                let part = reqwest::multipart::Part::bytes(wav.to_vec()).file_name("dictado.wav").mime_str("audio/wav")?;
+                let form = reqwest::multipart::Form::new()
+                    .text("model", model)
+                    .text("language", language.to_string())
+                    .part("file", part);
+                let resp = send_checked(self.request(reqwest::Method::POST, "/audio/transcriptions").multipart(form)).await?;
+                let v: Value = resp.json().await?;
+                Ok(v["text"].as_str().unwrap_or_default().trim().to_string())
+            }
+            ProviderType::Ollama | ProviderType::Anthropic | ProviderType::Google => {
+                bail!("Este proveedor no puede transcribir audio")
+            }
+        }
+    }
+
     async fn credits(&self) -> Result<Option<Credits>> {
         if self.kind != ProviderType::OpenRouter {
             return Ok(None);
@@ -807,6 +896,7 @@ impl GoogleProvider {
             .filter_map(|b| match b {
                 Block::Text(t) if t.trim().is_empty() => None,
                 Block::Text(t) => Some(json!({ "text": t })),
+                Block::Image { media_type, data } => Some(json!({ "inline_data": { "mime_type": media_type, "data": data } })),
                 Block::ToolUse(c) => {
                     let mut part = json!({ "functionCall": { "name": c.name, "args": c.input } });
                     if let Some(sig) = c.extra.as_ref().and_then(|e| e.get("thoughtSignature")) {
@@ -828,6 +918,25 @@ impl GoogleProvider {
 
 #[async_trait]
 impl AiProvider for GoogleProvider {
+    async fn transcribe(&self, wav: &[u8], language: &str) -> Result<String> {
+        use base64::Engine;
+        let url = format!("{}/models/{}:generateContent", self.base_url, TRANSCRIBE_GEMINI);
+        let body = json!({
+            "contents": [{ "role": "user", "parts": [
+                { "inline_data": { "mime_type": "audio/wav", "data": base64::engine::general_purpose::STANDARD.encode(wav) } },
+                { "text": transcribe_prompt(language) },
+            ]}],
+            "generationConfig": { "temperature": 0 },
+        });
+        let resp = send_checked(self.client.post(url).header("x-goog-api-key", &self.api_key).json(&body)).await?;
+        let v: Value = resp.json().await?;
+        let text: String = v["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
+            .unwrap_or_default();
+        Ok(clean_transcript(&text))
+    }
+
     async fn list_models(&self) -> Result<Vec<Model>> {
         let url = format!("{}/models?pageSize=1000", self.base_url);
         let resp = send_checked(self.client.get(url).header("x-goog-api-key", &self.api_key)).await?;
@@ -1325,6 +1434,83 @@ mod tests {
         assert!(headers_for(Some("sk-local"), ProviderType::Custom).await.contains("authorization: bearer sk-local"));
         assert!(!headers_for(None, ProviderType::Custom).await.contains("authorization:"));
         assert!(headers_for(Some("k2"), ProviderType::Ollama).await.contains("authorization: bearer k2"));
+    }
+
+    #[test]
+    fn image_formats() {
+        let m = ChatMessage {
+            role: Role::User,
+            blocks: vec![Block::Text("mira".into()), Block::Image { media_type: "image/png".into(), data: "AAA".into() }],
+        };
+        let a = AnthropicProvider::message_json(&m);
+        assert_eq!(a["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(a["content"][1]["source"]["data"], "AAA");
+        let req = ChatRequest { messages: vec![m.clone()], ..request() };
+        let o = OpenAiCompatProvider::messages_json(&req);
+        let user = o.iter().find(|v| v["role"] == "user").unwrap();
+        assert_eq!(user["content"][0]["text"], "mira");
+        assert_eq!(user["content"][1]["image_url"]["url"], "data:image/png;base64,AAA");
+        let g = GoogleProvider::content_json(&m);
+        assert_eq!(g["parts"][1]["inline_data"]["mime_type"], "image/png");
+    }
+
+    #[tokio::test]
+    async fn transcribe_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        /// Servidor de una petición: devuelve lo recibido (cabeceras + cuerpo) y responde con `body` JSON.
+        async fn serve(body: &'static str) -> (String, tokio::sync::oneshot::Receiver<String>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut got = Vec::new();
+                let mut buf = vec![0u8; 65536];
+                // Lee hasta tener la petición completa (cabeceras + content-length).
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text.to_ascii_lowercase().split("content-length:").nth(1)
+                            .and_then(|r| r.trim_start().split("\r\n").next()?.trim().parse::<usize>().ok()).unwrap_or(0);
+                        if got.len() >= end + 4 + len { break; }
+                    }
+                    if n == 0 { break; }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).to_string());
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}", body.len(), body);
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+            (url, rx)
+        }
+        let wav = b"RIFF0000WAVEfmt fake-audio".to_vec();
+
+        // OpenAI: multipart a /audio/transcriptions.
+        let (url, rx) = serve(r#"{"text":" hola mundo "}"#).await;
+        let p = manager().build(ProviderType::OpenAI, Some("k".into()), Some(&url)).unwrap();
+        assert_eq!(p.transcribe(&wav, "es").await.unwrap(), "hola mundo");
+        let req = rx.await.unwrap();
+        assert!(req.starts_with("POST /audio/transcriptions"));
+        assert!(req.contains("multipart/form-data") && req.contains("fake-audio") && req.contains("gpt-4o-mini-transcribe"));
+
+        // Gemini: audio en línea + instrucción, respuesta del modelo limpia.
+        let (url, rx) = serve(r#"{"candidates":[{"content":{"parts":[{"text":"«hola desde gemini»\n"}]}}]}"#).await;
+        let p = manager().build(ProviderType::Google, Some("k".into()), Some(&url)).unwrap();
+        assert_eq!(p.transcribe(&wav, "es").await.unwrap(), "hola desde gemini");
+        let req = rx.await.unwrap();
+        assert!(req.contains(":generateContent") && req.contains("audio/wav") && req.contains("Transcribe"));
+
+        // OpenRouter: chat con input_audio.
+        let (url, rx) = serve(r#"{"choices":[{"message":{"content":"hola router"}}]}"#).await;
+        let p = manager().build(ProviderType::OpenRouter, Some("k".into()), Some(&url)).unwrap();
+        assert_eq!(p.transcribe(&wav, "es").await.unwrap(), "hola router");
+        assert!(rx.await.unwrap().contains("input_audio"));
+
+        // Anthropic no transcribe.
+        let p = manager().build(ProviderType::Anthropic, Some("k".into()), None).unwrap();
+        assert!(p.transcribe(&wav, "es").await.is_err());
+        assert!(!can_transcribe(ProviderType::Anthropic) && can_transcribe(ProviderType::Google));
     }
 
     #[tokio::test]

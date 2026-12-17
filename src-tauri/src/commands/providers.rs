@@ -95,3 +95,53 @@ pub async fn delete_api_key(state: AppStateRef<'_>, provider_id: String) -> Resu
     state.providers.update(&provider_id, ProviderUpdate::default()).await.map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Dictado por voz: pasa a texto un audio WAV (en base64) con el primer proveedor que sepa hacerlo.
+/// Se prueba primero el proveedor de la conversación (`preferred`) y luego el resto.
+#[tauri::command]
+pub async fn transcribe_audio(
+    state: AppStateRef<'_>,
+    audio: String,
+    language: Option<String>,
+    preferred: Option<String>,
+) -> Result<String, String> {
+    use base64::Engine;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(audio.as_bytes())
+        .map_err(|e| format!("Audio no válido: {e}"))?;
+    if wav.len() < 1000 {
+        return Ok(String::new());
+    }
+    let language = language.unwrap_or_else(|| "es".into());
+    let mut providers: Vec<Provider> = state
+        .providers
+        .load_all()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|p| p.enabled && crate::providers::can_transcribe(p.r#type))
+        .collect();
+    if providers.is_empty() {
+        return Err(
+            "Ninguno de tus proveedores puede transcribir audio. Añade Google (Gemini), OpenAI u OpenRouter, \
+             o usa el dictado del sistema (en Mac, pulsa dos veces la tecla Fn)."
+                .into(),
+        );
+    }
+    // El proveedor preferido primero; los «Custom» al final (no todos tienen transcripción).
+    providers.sort_by_key(|p| {
+        (preferred.as_deref() != Some(p.id.as_str()), p.r#type == crate::providers::ProviderType::Custom)
+    });
+    let mut errors = Vec::new();
+    for p in providers {
+        let result = match state.providers.get_provider(&p.id).await {
+            Ok(ai) => ai.transcribe(&wav, &language).await,
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(text) => return Ok(text),
+            Err(e) => errors.push(format!("{}: {e}", p.name)),
+        }
+    }
+    Err(format!("No se pudo transcribir el audio. {}", errors.join(" · ")))
+}

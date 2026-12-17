@@ -105,7 +105,15 @@ export interface Message {
   toolCalls?: ToolCall[]
   toolResults?: ToolResult[]
   tokens?: TokenUsage
+  /** Adjuntos enviados con el mensaje (data en base64, sin prefijo). */
+  attachments?: StoredAttachment[]
   createdAt: number
+}
+
+export interface StoredAttachment {
+  name: string
+  mimeType: string
+  data: string
 }
 
 export interface ToolCall {

@@ -1,11 +1,14 @@
 import { useRef, useState, useEffect } from 'react'
 import { cn, fileToBase64, getMimeType, isImage, isTextFile } from '../../utils/helpers'
 import {
-  Send, Plus, Mic, MicOff, Paperclip, X, ChevronUp, ChevronDown,
-  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload,
+  Send, Plus, Mic, Loader2, Paperclip, X, ChevronUp, ChevronDown,
+  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload, ListPlus, Clock,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { sendChatMessage } from '../../utils/sendMessage'
+import { sendChatMessage, sendQueued } from '../../utils/sendMessage'
+import { startRecording, type Recording } from '../../utils/recorder'
+import { prepareImage, modelSeesImages } from '../../utils/images'
+import { transcribeAudio } from '../../utils/tauri'
 import { PromptTemplates } from './PromptTemplates'
 import { ContextMeter } from './ContextMeter'
 import { findCommand, matchCommands, runCommandText } from '../../utils/slashCommands'
@@ -26,7 +29,7 @@ import { useAppStore } from '../../stores/appStore'
 import { cancelStream, listWorkspaceFiles, readWorkspaceFile } from '../../utils/tauri'
 import { UsageIndicator } from './UsageIndicator'
 import { ModelPicker } from './ModelPicker'
-import { RavenMascot } from '../brand/RavenMascot'
+import { RavenMascot, mascot, mascotTrick } from '../brand/RavenMascot'
 import { useSkills } from '../../hooks'
 import { useToast } from '../ui/Toast'
 
@@ -50,12 +53,14 @@ export function Composer() {
     messages,
   } = useAppStore()
   // El cuervo se posa en la barra solo antes del primer mensaje de la conversación.
-  const beforeFirstPrompt = !isStreaming && (!activeConversationId || !(messages[activeConversationId]?.length))
   const { error: toastError } = useToast()
 
   const [content, setContent] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [isDictating, setIsDictating] = useState(false)
+  const [dictation, setDictation] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [level, setLevel] = useState(0)
+  const recordingRef = useRef<Recording | null>(null)
+  const isDictating = dictation === 'recording'
   const [showAttachments, setShowAttachments] = useState(false)
   const [textareaHeight, setTextareaHeight] = useState(MIN_HEIGHT)
   const [pendingWorkspace, setPendingWorkspace] = useState<string | null>(null)
@@ -133,7 +138,9 @@ export function Composer() {
   }
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const canSend = !!(content.trim() || attachments.length > 0) && !isStreaming
+  // Se puede escribir y enviar siempre: mientras Kairos responde, el mensaje queda en cola.
+  const canSend = !!(content.trim() || attachments.length > 0)
+  const queued = useAppStore((s) => s.queuedMessage)
 
   // Crece con el contenido (animado): se mide en un textarea espejo invisible.
   useEffect(() => {
@@ -163,6 +170,22 @@ export function Composer() {
     }
     const messageContent = content
     const messageAttachments = [...attachments]
+    if (useAppStore.getState().isStreaming) {
+      // Kairos está respondiendo: a la cola (si ya había algo en cola, se junta).
+      const prev = useAppStore.getState().queuedMessage
+      const sameConv = prev && prev.conversationId === (activeConversationId ?? null)
+      useAppStore.getState().setQueuedMessage({
+        conversationId: activeConversationId ?? null,
+        content: sameConv ? `${prev.content}\n\n${messageContent}`.trim() : messageContent,
+        attachments: sameConv ? [...prev.attachments, ...messageAttachments] : messageAttachments,
+        mode: useAppStore.getState().currentView === 'code' ? 'code' : 'chat',
+        workspace: activeConversationId ? undefined : pendingWorkspace,
+      })
+      setContent('')
+      setAttachments([])
+      setShowAttachments(false)
+      return
+    }
     setContent('')
     setAttachments([])
     setShowAttachments(false)
@@ -304,13 +327,26 @@ export function Composer() {
         toastError('Archivo demasiado grande', `${file.name} supera los 10 MB`)
         continue
       }
-      const base64 = await fileToBase64(file)
-      const mimeType = file.type || getMimeType(file.name)
+      let base64 = await fileToBase64(file)
+      let mimeType = file.type || getMimeType(file.name)
+      let size = file.size
+      if (isImage(mimeType)) {
+        // Se reduce antes de enviar: menos tokens y sin pasar los límites de los proveedores.
+        try {
+          const img = await prepareImage(base64, mimeType)
+          base64 = img.data
+          mimeType = img.mimeType
+          size = img.size
+        } catch {
+          toastError('Imagen no válida', file.name)
+          continue
+        }
+      }
       newAttachments.push({
         id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         name: file.name || `imagen-pegada.${mimeType.split('/')[1] ?? 'png'}`,
         mimeType,
-        size: file.size,
+        size,
         data: base64,
         preview: isImage(mimeType) ? base64 : undefined,
       })
@@ -325,13 +361,13 @@ export function Composer() {
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
   const dropHandlers = {
     onDragEnter: (e: React.DragEvent) => {
-      if (!hasFiles(e) || isStreaming) return
+      if (!hasFiles(e)) return
       e.preventDefault()
       dragDepth.current++
       setDragging(true)
     },
     onDragOver: (e: React.DragEvent) => {
-      if (!hasFiles(e) || isStreaming) return
+      if (!hasFiles(e)) return
       e.preventDefault()
       e.dataTransfer.dropEffect = 'copy'
     },
@@ -344,7 +380,7 @@ export function Composer() {
       e.preventDefault()
       dragDepth.current = 0
       setDragging(false)
-      if (!isStreaming && e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files)
+      if (e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files)
     },
   }
 
@@ -359,45 +395,88 @@ export function Composer() {
     setAttachments((prev) => prev.filter((a) => a.id !== id))
   }
 
-  const handleDictation = () => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      alert('Dictado por voz no soportado en este navegador')
+  /** Dictado: graba con el micrófono y lo transcribe con un proveedor que entienda audio. */
+  const handleDictation = async () => {
+    if (dictation === 'transcribing') return
+    if (dictation === 'recording') {
+      const rec = recordingRef.current
+      recordingRef.current = null
+      if (!rec) return
+      setDictation('transcribing')
+      mascot('listening-off')
+      try {
+        const audio = await rec.stop()
+        const text = audio ? await transcribeAudio(audio, navigator.language?.slice(0, 2) || 'es', provider?.id) : ''
+        if (text) {
+          setContent((c) => (c.trim() ? `${c.replace(/\s+$/, '')} ${text}` : text))
+          textareaRef.current?.focus()
+        }
+      } catch (err) {
+        toastError('Dictado', typeof err === 'string' ? err : err instanceof Error ? err.message : undefined)
+      } finally {
+        setDictation('idle')
+        setLevel(0)
+      }
       return
     }
-
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    const recognition = new SpeechRecognition()
-    recognition.lang = 'es-ES'
-    recognition.continuous = true
-    recognition.interimResults = true
-
-    recognition.onstart = () => setIsDictating(true)
-    recognition.onend = () => setIsDictating(false)
-
-    recognition.onresult = (event: any) => {
-      let transcript = ''
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript
-      }
-      setContent(transcript)
-    }
-
-    recognition.onerror = (event: any) => {
-      console.error('Speech recognition error:', event.error)
-      setIsDictating(false)
-    }
-
-    if (isDictating) {
-      recognition.stop()
-    } else {
-      recognition.start()
+    try {
+      recordingRef.current = await startRecording(
+        (l) => setLevel(l),
+        () => window.dispatchEvent(new Event('kairos:stop-dictation')),
+      )
+      setDictation('recording')
+      mascot('listening')
+    } catch (err) {
+      toastError('Dictado', err instanceof Error ? err.message : String(err))
     }
   }
+  const handleDictationRef = useRef(handleDictation)
+  handleDictationRef.current = handleDictation
+  useEffect(() => {
+    const stop = () => handleDictationRef.current()
+    window.addEventListener('kairos:stop-dictation', stop)
+    return () => {
+      window.removeEventListener('kairos:stop-dictation', stop)
+      recordingRef.current?.cancel()
+      mascot('listening-off')
+    }
+  }, [])
+
+  // Easter eggs: palabras que hacen reaccionar al cuervo.
+  const lastEgg = useRef('')
+  useEffect(() => {
+    const text = content.toLowerCase()
+    const egg = /\b(cuervo|cuervito|kairos)\b/.test(text) ? 'wave'
+      : /\bcaf[eé](?![a-záéíóúñ])/.test(text) ? 'coffee'
+      : /\b(gracias|te quiero|eres genial)\b/.test(text) ? 'heart'
+      : /\b(fiesta|party)\b/.test(text) ? 'party'
+      : ''
+    if (egg && egg !== lastEgg.current) mascotTrick(egg as 'wave')
+    lastEgg.current = egg
+  }, [content])
+
+  // Código Konami (↑↑↓↓←→←→BA): fiesta.
+  useEffect(() => {
+    const code = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a']
+    let pos = 0
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      pos = k === code[pos] ? pos + 1 : k === code[0] ? 1 : 0
+      if (pos === code.length) {
+        pos = 0
+        mascotTrick('party')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const conversation = conversations.find((c) => c.id === activeConversationId)
   const provider = providers.find((p) => p.id === (conversation?.providerId ?? selectedProviderId))
   const modelId = conversation?.modelId ?? selectedModelId
   const workspace = conversation ? conversation.workspace : pendingWorkspace
+  const visionWarning = attachments.some((a) => isImage(a.mimeType)) && modelSeesImages(modelId) === false
+  const showQueuedChip = !!queued && (queued.conversationId ?? null) === (activeConversationId ?? null)
   const isCode = (conversation?.mode ?? (useAppStore.getState().currentView === 'code' ? 'code' : 'chat')) === 'code'
 
   const chooseProject = async () => {
@@ -502,7 +581,7 @@ export function Composer() {
             {attachments.map((att) => (
               <div key={att.id} className="flex items-center gap-2 pl-1 pr-2 py-1 bg-surface-elevated border border-border rounded-lg">
                 {att.preview ? (
-                  <img src={att.preview} alt={att.name} className="h-7 w-7 rounded object-cover" />
+                  <img src={att.preview} alt={att.name} className="h-10 w-10 rounded object-cover" />
                 ) : (
                   <div className="flex items-center justify-center h-7 w-7 rounded bg-border-input">
                     {isImage(att.mimeType) ? <ImageIcon className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
@@ -521,6 +600,45 @@ export function Composer() {
           </div>
         )}
 
+        {visionWarning && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-text animate-in" role="alert">
+            <ImageIcon className="h-3.5 w-3.5 flex-shrink-0 text-warning" />
+            El modelo elegido ({modelId}) seguramente no entiende imágenes. Cambia a uno con visión (Claude, Gemini, GPT-4o…).
+          </div>
+        )}
+
+        {/* Mensaje en cola */}
+        {showQueuedChip && queued && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-xs animate-in" role="status">
+            <Clock className="h-3.5 w-3.5 flex-shrink-0 text-accent" />
+            <span className="text-text-muted flex-shrink-0">{isStreaming ? 'Se enviará al terminar:' : 'En cola:'}</span>
+            <span className="min-w-0 flex-1 truncate text-text">
+              {queued.content || `${queued.attachments.length} adjunto(s)`}
+            </span>
+            <button
+              onClick={() => {
+                useAppStore.getState().setQueuedMessage(null)
+                setContent((c) => (c.trim() ? `${queued.content}\n\n${c}` : queued.content))
+                setAttachments((a) => [...queued.attachments, ...a])
+                textareaRef.current?.focus()
+              }}
+              className="text-text-muted hover:text-text"
+            >
+              Editar
+            </button>
+            {!isStreaming && (
+              <button onClick={() => sendQueued()} className="text-accent hover:underline">Enviar ahora</button>
+            )}
+            <button
+              onClick={() => useAppStore.getState().setQueuedMessage(null)}
+              className="p-0.5 text-text-muted hover:text-text"
+              aria-label="Quitar de la cola"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Cápsula */}
         <div
           className={cn(
@@ -529,13 +647,12 @@ export function Composer() {
             'border-border-input focus-within:border-accent/50 focus-within:shadow-[0_8px_30px_rgb(0_0_0/0.25),0_0_0_3px_rgb(var(--color-accent)/0.12)]'
           )}
         >
-          {beforeFirstPrompt && !mentionOpen && !slashOpen && !dragging && (
-            <RavenMascot className="absolute -top-[23px] right-20 w-7 animate-in" />
+          {!mentionOpen && !slashOpen && !dragging && !showQueuedChip && !visionWarning && (
+            <RavenMascot live className="absolute -top-[33px] right-20 w-10 animate-in" />
           )}
           <Tooltip content="Adjuntar archivo">
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={isStreaming}
               className="h-10 w-10 flex-shrink-0 rounded-xl bg-surface hover:bg-border-input text-text flex items-center justify-center transition-colors disabled:opacity-50"
               aria-label="Adjuntar archivo"
             >
@@ -561,14 +678,11 @@ export function Composer() {
               onPaste={handlePaste}
               placeholder={
                 isStreaming
-                  ? useAppStore.getState().streamingConversationId && useAppStore.getState().streamingConversationId !== activeConversationId
-                    ? 'Kairos está respondiendo en otra conversación…'
-                    : 'Generando respuesta…'
+                  ? 'Escribe el siguiente mensaje: se enviará al terminar'
                   : !content && !hasConversation ? 'Escribe un mensaje… (/ para ver los comandos)'
                   : isCode ? 'Pide un cambio en el proyecto… (@ para mencionar archivos)'
                   : 'Escribe un mensaje…'
               }
-              disabled={isStreaming}
               rows={1}
               className={cn(textareaClass, 'disabled:opacity-60')}
               style={{
@@ -590,20 +704,50 @@ export function Composer() {
             />
           </div>
 
-          <Tooltip content={isDictating ? 'Detener dictado' : 'Dictado'}>
+          <Tooltip content={isDictating ? 'Parar y transcribir' : dictation === 'transcribing' ? 'Transcribiendo…' : 'Dictado por voz'}>
             <button
               onClick={handleDictation}
-              disabled={isStreaming}
+              disabled={dictation === 'transcribing'}
               className={cn(
-                'h-10 w-10 flex-shrink-0 rounded-xl flex items-center justify-center transition-colors disabled:opacity-50',
-                isDictating ? 'bg-danger/15 text-danger' : 'text-text-muted hover:text-text hover:bg-surface'
+                'relative h-10 flex-shrink-0 rounded-xl flex items-center justify-center gap-1.5 transition-all',
+                isDictating ? 'w-auto px-2.5 bg-danger/15 text-danger' : 'w-10',
+                dictation === 'idle' && 'text-text-muted hover:text-text hover:bg-surface',
+                dictation === 'transcribing' && 'text-accent'
               )}
-              aria-label={isDictating ? 'Detener dictado' : 'Iniciar dictado'}
+              aria-label={isDictating ? 'Parar el dictado y transcribir' : dictation === 'transcribing' ? 'Transcribiendo' : 'Iniciar dictado'}
             >
-              {isDictating ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+              {dictation === 'transcribing' ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : isDictating ? (
+                <>
+                  <span className="flex items-center gap-[2px] h-4" aria-hidden>
+                    {[0.6, 1, 0.75, 0.9, 0.5].map((k, i) => (
+                      <span
+                        key={i}
+                        className="w-[3px] rounded-full bg-danger transition-[height] duration-75"
+                        style={{ height: `${Math.max(3, Math.min(16, level * 16 * k + 3))}px` }}
+                      />
+                    ))}
+                  </span>
+                  <Square className="h-3 w-3 fill-current" />
+                </>
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
             </button>
           </Tooltip>
 
+          {isStreaming && canSend && (
+            <Tooltip content="Enviar al terminar (Enter)">
+              <button
+                onClick={handleSend}
+                className="h-10 w-10 flex-shrink-0 rounded-xl bg-accent text-on-accent flex items-center justify-center transition-transform active:scale-95"
+                aria-label="Poner en cola para enviar al terminar"
+              >
+                <ListPlus className="h-5 w-5" />
+              </button>
+            </Tooltip>
+          )}
           {isStreaming ? (
             <Tooltip content="Detener">
               <button

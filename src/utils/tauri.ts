@@ -20,6 +20,27 @@ import type {
 /** Wrapper tipado para comandos Tauri */
 
 // Provider commands
+export interface SearchHit {
+  conversationId: string
+  messageId: string
+  title: string
+  mode: 'chat' | 'code'
+  role: 'user' | 'assistant'
+  /** Fragmento con las coincidencias entre «⟦» y «⟧». */
+  snippet: string
+  createdAt: number
+}
+
+/** Busca dentro de todos los mensajes. */
+export async function searchMessages(query: string): Promise<SearchHit[]> {
+  return invoke('search_messages', { query })
+}
+
+/** Dictado: transcribe un WAV (base64) con un proveedor que entienda audio. */
+export async function transcribeAudio(audio: string, language: string, preferred?: string): Promise<string> {
+  return invoke('transcribe_audio', { audio, language, preferred: preferred ?? null })
+}
+
 export async function listProviders(): Promise<Provider[]> {
   return invoke('list_providers')
 }

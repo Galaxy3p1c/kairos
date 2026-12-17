@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import React from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -77,7 +78,8 @@ export interface MarkdownRendererProps {
   isStreaming?: boolean
 }
 
-export function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps) {
+/** Memorizado: los mensajes que ya no cambian no se vuelven a procesar con cada trozo que llega. */
+export const MarkdownRenderer = memo(function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps) {
   if (!content && !isStreaming) return null
 
   return (
@@ -89,4 +91,4 @@ export function MarkdownRenderer({ content, isStreaming }: MarkdownRendererProps
       {content}
     </ReactMarkdown>
   )
-}
+})

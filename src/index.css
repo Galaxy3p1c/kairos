@@ -345,6 +345,79 @@ body {
   0%, 100% { opacity: 0; }
   50% { opacity: 1; }
 }
+/* --- Estados de ánimo --- */
+.raven-px .raven-px-body, .raven-px .raven-px-wing, .raven-px .raven-px-hat { transform-box: view-box; }
+.raven-px .raven-px-bubble { animation: raven-px-pop 0.25s steps(2) both; }
+
+/* Escribiendo en el portátil: deja de saltar, teclea rápido y la pantalla parpadea */
+.raven-mood-typing .raven-px-body, .raven-mood-working .raven-px-body { animation: raven-px-bob 0.5s steps(1) infinite; }
+.raven-mood-typing .raven-px-wing, .raven-mood-working .raven-px-wing { animation: none; }
+.raven-px .raven-px-hand-a { animation: raven-px-key-a 0.24s steps(1) infinite; }
+.raven-px .raven-px-hand-b { animation: raven-px-key-b 0.24s steps(1) infinite; }
+.raven-px .raven-px-screen { animation: raven-px-screen 0.7s steps(1) infinite; }
+.raven-mood-working .raven-px-hand-a, .raven-mood-working .raven-px-hand-b { animation-duration: 0.6s; }
+.raven-mood-working .raven-px-screen { fill: #fbbf24; }
+.raven-px .raven-px-laptop { animation: raven-px-pop 0.3s steps(2) both; }
+
+/* Espera tu aprobación: salta inquieto */
+.raven-mood-alert .raven-px-body, .raven-mood-alert .raven-px-wing { animation: raven-px-hop 0.7s steps(1) infinite; }
+.raven-mood-alert .raven-px-bubble { animation: raven-px-blinkbubble 0.8s steps(1) infinite; }
+
+/* Escuchando: inclina la cabeza al ritmo */
+.raven-mood-listening .raven-px-body { animation: raven-px-tilt 0.8s steps(2) infinite; transform-origin: 7px 12px; }
+.raven-mood-listening .raven-px-bubble { animation: raven-px-float 1s steps(3) infinite; }
+
+/* Respuesta lista: doble salto con alas */
+.raven-mood-happy .raven-px-body { animation: raven-px-jump 0.55s steps(1) 3; }
+.raven-mood-happy .raven-px-wing { animation: raven-px-flap-big 0.28s steps(1) 6; }
+
+/* Error: se sacude */
+.raven-mood-error .raven-px-body { animation: raven-px-shake 0.18s steps(1) 6; }
+.raven-mood-error .raven-px-eye { animation: none; transform: scaleY(0.5); }
+
+/* Dormido: ojos cerrados, respira lento y salen «z» */
+.raven-mood-sleep .raven-px-eye { animation: none; transform: scaleY(0.3); }
+.raven-mood-sleep .raven-px-body, .raven-mood-sleep .raven-px-wing { animation: raven-px-breathe 3s steps(1) infinite; }
+.raven-mood-sleep .raven-px-bubble { animation: raven-px-float 2.4s steps(4) infinite; }
+.raven-mood-sleep .raven-px-spark { display: none; }
+
+/* Fiesta (easter egg): colores arcoíris, giros y confeti */
+.raven-mood-party .raven-px-body { animation: raven-px-jump 0.4s steps(1) infinite, raven-px-rainbow 1.2s linear infinite; }
+.raven-mood-party .raven-px-wing { animation: raven-px-flap-big 0.2s steps(1) infinite; }
+.raven-px .raven-px-confetti rect { animation: raven-px-confetti 0.9s steps(3) infinite; }
+.raven-px .raven-px-confetti rect:nth-child(2n) { animation-delay: 0.3s; }
+.raven-px .raven-px-confetti rect:nth-child(3n) { animation-delay: 0.6s; }
+
+/* Trucos al azar */
+.raven-trick-look .raven-px-body { animation: raven-px-look 2.4s steps(1) both; transform-origin: 7px 12px; }
+.raven-trick-stretch .raven-px-wing { animation: raven-px-stretch 2.4s steps(1) both; }
+.raven-trick-peck .raven-px-body { animation: raven-px-peck 0.6s steps(1) 3; transform-origin: 7px 12px; }
+.raven-trick-flip .raven-px-body { animation: raven-px-flip 0.8s steps(4) both; transform-origin: 7px 6px; }
+.raven-trick-heart .raven-px-bubble, .raven-trick-caw .raven-px-bubble, .raven-trick-wave .raven-px-bubble { animation: raven-px-float 1.6s steps(3) both; }
+.raven-trick-wave .raven-px-wing { animation: raven-px-flap-big 0.25s steps(1) 6; }
+.raven-trick-caw .raven-px-body { animation: raven-px-jump 0.5s steps(1) 2; }
+.raven-px .raven-px-coffee { animation: raven-px-pop 0.3s steps(2) both; }
+.raven-px .raven-px-hat { animation: none; }
+
+@keyframes raven-px-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(0.5px); } }
+@keyframes raven-px-key-a { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes raven-px-key-b { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+@keyframes raven-px-screen { 0%, 100% { opacity: 1; } 30% { opacity: 0.4; } 60% { opacity: 0.8; } }
+@keyframes raven-px-pop { 0% { opacity: 0; transform: translateY(1px); } 100% { opacity: 1; transform: translateY(0); } }
+@keyframes raven-px-blinkbubble { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes raven-px-tilt { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-6deg); } }
+@keyframes raven-px-float { 0% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(-2px); opacity: 0.6; } }
+@keyframes raven-px-jump { 0%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(-2px); } 50% { transform: translateY(-3px); } }
+@keyframes raven-px-flap-big { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes raven-px-shake { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-1px); } }
+@keyframes raven-px-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(0.5px); } }
+@keyframes raven-px-rainbow { from { filter: hue-rotate(0deg) saturate(1.6); } to { filter: hue-rotate(360deg) saturate(1.6); } }
+@keyframes raven-px-confetti { 0% { transform: translateY(-1px); opacity: 1; } 100% { transform: translateY(2px); opacity: 0.2; } }
+@keyframes raven-px-look { 0%, 100% { transform: scaleX(1); } 30%, 60% { transform: scaleX(-1); } }
+@keyframes raven-px-stretch { 0%, 100% { transform: translateY(0); } 20%, 70% { transform: translateY(-3px); } }
+@keyframes raven-px-peck { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(12deg); } }
+@keyframes raven-px-flip { 0% { transform: rotate(0deg) translateY(0); } 50% { transform: rotate(180deg) translateY(2px); } 100% { transform: rotate(360deg) translateY(0); } }
+
 @media (prefers-reduced-motion: reduce) {
   .raven-px * { animation: none !important; }
 }
@@ -377,4 +450,14 @@ body.quick-window { overflow: hidden; background: transparent; }
   .print-view table { border-collapse: collapse; }
   .print-view th, .print-view td { border: 1px solid #ddd; padding: 1.5mm 3mm; }
   body { background: #fff !important; }
+}
+
+/* Mensaje encontrado con la búsqueda */
+.search-hit {
+  border-radius: 0.75rem;
+  animation: search-hit 2.2s ease-out;
+}
+@keyframes search-hit {
+  0%, 40% { background: rgb(var(--color-accent) / 0.16); box-shadow: 0 0 0 2px rgb(var(--color-accent) / 0.45); }
+  100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
 }

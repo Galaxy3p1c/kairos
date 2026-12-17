@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { cn, formatRelativeTime } from '../../utils/helpers'
-import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown } from 'lucide-react'
+import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown, ArrowDown, FileText } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { startNewConversation, folderName } from '../../utils/newConversation'
 import { WelcomeIllustration } from '../brand/Illustrations'
@@ -16,7 +16,7 @@ import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
-import type { ToolCall, ToolResult } from '../../types'
+import type { StoredAttachment, ToolCall, ToolResult } from '../../types'
 
 interface MessageProps {
   message: {
@@ -24,6 +24,7 @@ interface MessageProps {
     conversationId: string
     role: 'user' | 'assistant' | 'system' | 'tool' | 'summary'
     content: string
+    attachments?: StoredAttachment[]
     toolCalls?: ToolCall[]
     toolResults?: ToolResult[]
     tokens?: { input: number; output: number; total: number; cacheRead?: number }
@@ -97,12 +98,6 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
     summary: 'Resumen',
   }
 
-  useEffect(() => {
-    if (isStreaming && messageRef.current) {
-      messageRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    }
-  }, [message.content, isStreaming])
-
   return (
     <div
       ref={messageRef}
@@ -139,13 +134,17 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
           )}
         </div>}
 
+        {message.attachments && message.attachments.length > 0 && (
+          <MessageAttachments attachments={message.attachments} />
+        )}
+
         {editing ? (
           <EditBox
             initial={message.content}
             onCancel={() => useAppStore.getState().setEditingMessage(null)}
             onSave={(text) => resendFrom(message.id, text)}
           />
-        ) : (hasText || isUser || (isStreaming && !hasCalls) || (isTool && message.toolResults)) && (
+        ) : (hasText || (isUser && !message.attachments?.length) || (isStreaming && !hasCalls) || (isTool && message.toolResults)) && (
           <div
             className={cn('prose prose-sm max-w-none', roleColors[message.role], 'rounded-lg p-4 relative')}
             style={{ fontSize: 'var(--chat-font-size, 15px)' }}
@@ -376,16 +375,84 @@ export function ChatArea() {
   }
   const visibleMessages = conversationMessages.filter((m) => m.role !== 'tool')
 
-  const messagesEndRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  // Sigue el final mientras el usuario esté abajo; si sube a leer, se queda quieto.
+  const stickRef = useRef(true)
+  const [showJump, setShowJump] = useState(false)
 
-  const scrollToBottom = useCallback((smooth = true) => {
-    messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' })
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = scrollerRef.current
+    if (!el) return
+    stickRef.current = true
+    setShowJump(false)
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   }, [])
 
+  /** La rueda o el táctil hacia arriba dejan de seguir el final en el acto (antes del evento scroll). */
+  const onWheel = useCallback((e: React.WheelEvent) => {
+    if (e.deltaY < 0) stickRef.current = false
+  }, [])
+
+  const onScroll = useCallback(() => {
+    const el = scrollerRef.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    stickRef.current = atBottom
+    setShowJump((v) => (v === !atBottom ? v : !atBottom))
+  }, [])
+
+  // Al crecer el contenido (texto que llega, herramientas…), un único salto al final por fotograma.
+  const hasContent = visibleMessages.length > 0 || isStreaming
   useEffect(() => {
-    scrollToBottom()
-  }, [conversationMessages.length, isStreaming, toolApproval, scrollToBottom])
+    const el = scrollerRef.current
+    const inner = contentRef.current
+    if (!el || !inner) return
+    let frame = 0
+    const follow = () => {
+      if (!stickRef.current || frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        // Se vuelve a mirar: el usuario puede haber subido justo antes de este fotograma.
+        if (stickRef.current) el.scrollTop = el.scrollHeight
+      })
+    }
+    const ro = new ResizeObserver(follow)
+    ro.observe(inner)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [activeConversationId, hasContent])
+
+  // Al abrir una conversación, ir al final sin animación.
+  useEffect(() => {
+    requestAnimationFrame(() => scrollToBottom(false))
+  }, [activeConversationId, scrollToBottom])
+
+  // Resultado de búsqueda: saltar al mensaje y resaltarlo un momento.
+  const jumpTo = useAppStore((s) => s.jumpToMessageId)
+  useEffect(() => {
+    if (!jumpTo) return
+    const t = setTimeout(() => {
+      const el = scrollerRef.current?.querySelector<HTMLElement>(`[data-message-id="${jumpTo}"]`)
+      if (!el) return
+      stickRef.current = false
+      el.scrollIntoView({ block: 'center' })
+      setShowJump(true)
+      el.classList.add('search-hit')
+      setTimeout(() => el.classList.remove('search-hit'), 2200)
+      useAppStore.getState().setJumpToMessage(null)
+    }, 80)
+    return () => clearTimeout(t)
+  }, [jumpTo, visibleMessages.length])
+
+  // Al enviar un mensaje propio, volver a seguir el final aunque estuviera arriba.
+  const lastRole = visibleMessages[visibleMessages.length - 1]?.role
+  useEffect(() => {
+    if (lastRole === 'user') scrollToBottom(false)
+  }, [visibleMessages.length, lastRole, scrollToBottom])
 
   /** Regenera: vuelve a enviar el mensaje del usuario que originó esta respuesta. */
   const handleRegenerate = (messageId: string) => {
@@ -458,7 +525,7 @@ export function ChatArea() {
       <div className="flex-1 flex items-center justify-center p-8 overflow-y-auto">
         <div className="text-center max-w-md animate-in">
           {isCode
-            ? <RavenMascot className="w-32 mx-auto mb-5" />
+            ? <RavenMascot live className="w-36 mx-auto mb-5" />
             : <WelcomeIllustration className="w-64 mx-auto mb-6" />}
           <h2 className="text-2xl font-semibold text-text mb-2 tracking-tight">
             {isCode ? 'Kairos Code' : `Hola${firstName ? `, ${firstName}` : ''}, ¿en qué te ayudo?`}
@@ -488,8 +555,9 @@ export function ChatArea() {
       aria-live="polite"
       aria-label={`Conversación: ${conversation?.title || 'Sin título'}`}
     >
-      <div className="flex-1 overflow-y-auto p-4" style={{ scrollBehavior: 'smooth' }}>
-       <div className="mx-auto space-y-4" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div ref={scrollerRef} onScroll={onScroll} onWheel={onWheel} className="flex-1 overflow-y-auto p-4" aria-busy={isStreaming}>
+       <div ref={contentRef} className="mx-auto space-y-4" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
         {visibleMessages.map((message, i) => message.role === 'summary' ? (
           <CompactSummary key={message.id} content={message.content} />
         ) : (
@@ -527,11 +595,71 @@ export function ChatArea() {
           </div>
         )}
 
-        <div ref={messagesEndRef} />
        </div>
+      </div>
+      {showJump && (
+        <button
+          onClick={() => scrollToBottom(true)}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3 py-1.5 text-xs text-text shadow-lg hover:bg-surface transition-colors animate-in"
+        >
+          <ArrowDown className="h-3.5 w-3.5" />
+          {isStreaming ? 'Seguir la respuesta' : 'Ir al final'}
+        </button>
+      )}
       </div>
 
       {/* Composer will be rendered separately */}
+    </div>
+  )
+}
+
+/** Imágenes y archivos enviados con un mensaje. Las imágenes se abren a pantalla completa. */
+function MessageAttachments({ attachments }: { attachments: StoredAttachment[] }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const images = attachments.filter((a) => a.mimeType.startsWith('image/'))
+  const files = attachments.filter((a) => !a.mimeType.startsWith('image/'))
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setOpen(null)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open])
+  return (
+    <div className="mb-2 flex flex-wrap gap-2">
+      {images.map((a, i) => {
+        const src = `data:${a.mimeType};base64,${a.data}`
+        return (
+          <button
+            key={i}
+            onClick={() => setOpen(src)}
+            className="overflow-hidden rounded-lg border border-border hover:border-accent/50 transition-colors"
+            aria-label={`Ver ${a.name}`}
+          >
+            <img src={src} alt={a.name} loading="lazy" className="max-h-48 max-w-[16rem] object-cover" />
+          </button>
+        )
+      })}
+      {files.map((a, i) => (
+        <span key={`f${i}`} className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text-muted">
+          <FileText className="h-3.5 w-3.5" />
+          {a.name}
+        </span>
+      ))}
+      {open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-8 animate-in"
+          onClick={() => setOpen(null)}
+          role="dialog"
+          aria-label="Imagen a pantalla completa"
+        >
+          <img src={open} alt="" className="max-h-full max-w-full rounded-lg shadow-2xl" />
+        </div>
+      )}
     </div>
   )
 }

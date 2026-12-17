@@ -3,6 +3,7 @@ import { useToastStore } from '../components/ui/Toast'
 import { queryClient } from '../queryClient'
 import { streamMessage, sendNotification } from './tauri'
 import { startNewConversation } from './newConversation'
+import { mascot } from '../components/brand/RavenMascot'
 import type { Attachment, ConversationMode } from '../types'
 
 export interface SendOptions {
@@ -14,6 +15,8 @@ export interface SendOptions {
   forceNew?: boolean
   mode?: ConversationMode
   workspace?: string | null
+  /** Enviar a esta conversación aunque no sea la que está abierta (mensajes en cola). */
+  conversationId?: string
 }
 
 /**
@@ -28,7 +31,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   const attachments = opts.attachments ?? []
   if (!content && attachments.length === 0) return false
 
-  let convId = opts.forceNew ? null : state.activeConversationId
+  let convId = opts.forceNew ? null : opts.conversationId ?? state.activeConversationId
   if (!convId) {
     const mode = opts.mode ?? (state.currentView === 'code' ? 'code' : 'chat')
     const conv = await startNewConversation({ mode, workspace: opts.workspace })
@@ -66,17 +69,26 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
     return current
   }
 
+  // Los trozos se agrupan: el texto se pinta como mucho una vez por fotograma.
+  let frame = 0
+  const flush = () => {
+    if (frame) cancelAnimationFrame(frame)
+    frame = 0
+    if (current) st().updateMessage(cid, current, { content: text })
+  }
+
   await streamMessage(
     cid,
     { content, attachments, replaceFrom: opts.replaceFrom },
     {
       onUser: (saved) => st().updateMessage(cid, tempUserId, saved),
       onChunk: (chunk) => {
-        const id = ensurePlaceholder()
+        ensurePlaceholder()
         text += chunk
-        st().updateMessage(cid, id, { content: text })
+        if (!frame) frame = requestAnimationFrame(flush)
       },
       onStep: (saved) => {
+        flush()
         if (current) st().updateMessage(cid, current, saved)
         else st().addMessage(cid, saved)
         current = null
@@ -97,11 +109,13 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         st().setMessages(cid, at >= 0 ? [...list.slice(0, at), summary, ...list.slice(at)] : [...list, summary])
       },
       onTool: (saved) => {
+        flush()
         saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
         st().addMessage(cid, saved)
         ensurePlaceholder()
       },
       onDone: (final) => {
+        flush()
         if (current) st().updateMessage(cid, current, final)
         else st().addMessage(cid, final)
         st().setStreaming(false)
@@ -109,14 +123,21 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
         queryClient.invalidateQueries({ queryKey: ['usage'] })
         queryClient.invalidateQueries({ queryKey: ['context'] })
+        queryClient.invalidateQueries({ queryKey: ['search'] })
+        mascot('happy')
+        sendQueued()
         const title = st().conversations.find((c) => c.id === cid)?.title
         notifyIfAway(title ? `Kairos respondió · ${title}` : 'Kairos respondió', final.content)
       },
       onError: (err) => {
+        flush()
         if (current) st().removeMessage(cid, current)
         st().setStreaming(false)
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
+        // Si el usuario la detuvo, se envía lo que tenía en cola; si falló, se queda en cola.
+        if (err === 'Respuesta detenida') sendQueued()
         if (err !== 'Respuesta detenida') {
+          mascot('error')
           useToastStore.getState().add({ type: 'error', title: 'No se pudo obtener respuesta', message: err })
         }
         queryClient.invalidateQueries({ queryKey: ['conversations'] })
@@ -140,5 +161,30 @@ export function resendFrom(userMessageId: string, content?: string) {
   if (!cid) return
   const msg = state.messages[cid]?.find((m) => m.id === userMessageId)
   if (!msg) return
-  sendChatMessage({ content: content ?? msg.content, replaceFrom: userMessageId })
+  // Las imágenes y archivos del mensaje original se vuelven a enviar.
+  const attachments = (msg.attachments ?? []).map((a, i) => ({
+    id: `${userMessageId}-${i}`,
+    name: a.name,
+    mimeType: a.mimeType,
+    size: Math.floor(a.data.length * 0.75),
+    data: `data:${a.mimeType};base64,${a.data}`,
+  }))
+  sendChatMessage({ content: content ?? msg.content, attachments, replaceFrom: userMessageId })
+}
+
+/** Envía el mensaje en cola (si lo hay) en cuanto Kairos queda libre. */
+export function sendQueued() {
+  setTimeout(() => {
+    const st = useAppStore.getState()
+    const q = st.queuedMessage
+    if (!q || st.isStreaming) return
+    st.setQueuedMessage(null)
+    sendChatMessage({
+      content: q.content,
+      attachments: q.attachments,
+      ...(q.conversationId ? { conversationId: q.conversationId } : { forceNew: true, mode: q.mode, workspace: q.workspace }),
+    }).then((sent) => {
+      if (!sent) useAppStore.getState().setQueuedMessage(q)
+    })
+  }, 60)
 }

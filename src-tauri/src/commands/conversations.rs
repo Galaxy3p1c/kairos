@@ -58,13 +58,32 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_results: Option<Vec<ToolResult>>,
+    /// Adjuntos enviados con el mensaje (imágenes y archivos de texto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<StoredAttachment>>,
     pub created_at: i64,
+}
+
+/// Adjunto guardado con un mensaje del usuario.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAttachment {
+    pub name: String,
+    pub mime_type: String,
+    /// Contenido en base64 (sin prefijo `data:`).
+    pub data: String,
+}
+
+impl StoredAttachment {
+    pub fn is_image(&self) -> bool {
+        matches!(self.mime_type.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif")
+    }
 }
 
 const CONVERSATION_COLUMNS: &str =
     "id, title, provider_id, model_id, system_prompt, mode, workspace, pinned, archived_at, created_at, updated_at";
 pub const MESSAGE_COLUMNS: &str =
-    "id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, created_at";
+    "id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, attachments_json, created_at";
 
 fn row_to_conversation(row: &SqliteRow) -> Result<Conversation, sqlx::Error> {
     Ok(Conversation {
@@ -95,6 +114,11 @@ pub fn row_to_message(row: &SqliteRow) -> Result<Message, sqlx::Error> {
             .and_then(|s| serde_json::from_str(&s).ok()),
         tool_results: row
             .try_get::<Option<String>, _>("tool_results_json")?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        attachments: row
+            .try_get::<Option<String>, _>("attachments_json")
+            .ok()
+            .flatten()
             .and_then(|s| serde_json::from_str(&s).ok()),
         created_at: row.try_get::<Option<i64>, _>("created_at")?.unwrap_or(0) * 1000,
     })
@@ -376,5 +400,110 @@ mod tests {
         let files = list_files(&dir);
         assert_eq!(files, vec![".env", "README.md", "src/main.rs", "src/ui/app.tsx"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Resultado de buscar dentro de los mensajes.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub title: String,
+    pub mode: String,
+    pub role: String,
+    /// Fragmento con las coincidencias marcadas entre «⟦» y «⟧».
+    pub snippet: String,
+    pub created_at: i64,
+}
+
+/// Convierte lo que escribe el usuario en una consulta FTS5 segura: cada palabra, por prefijo.
+pub fn fts_query(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(8)
+        .map(|w| format!("\"{}\"*", w))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+pub async fn search_in(pool: &sqlx::SqlitePool, query: &str, limit: i64) -> Result<Vec<SearchHit>, String> {
+    let Some(q) = fts_query(query) else { return Ok(vec![]) };
+    let rows = sqlx::query(
+        "SELECT m.id, m.conversation_id, m.role, m.created_at, c.title, c.mode,
+                snippet(messages_fts, 0, '⟦', '⟧', '…', 14) AS snippet
+         FROM messages_fts
+         JOIN messages m ON m.rowid = messages_fts.rowid
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE messages_fts MATCH ?1
+         ORDER BY bm25(messages_fts), m.created_at DESC
+         LIMIT ?2",
+    )
+    .bind(&q)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            Some(SearchHit {
+                conversation_id: r.try_get("conversation_id").ok()?,
+                message_id: r.try_get("id").ok()?,
+                title: r.try_get::<Option<String>, _>("title").ok()?.unwrap_or_else(|| "Sin título".into()),
+                mode: r.try_get::<Option<String>, _>("mode").ok()?.unwrap_or_else(|| "chat".into()),
+                role: r.try_get("role").ok()?,
+                snippet: r.try_get::<String, _>("snippet").ok()?.replace('\n', " "),
+                created_at: r.try_get::<Option<i64>, _>("created_at").ok()?.unwrap_or(0) * 1000,
+            })
+        })
+        .collect())
+}
+
+/// Busca un texto dentro de todos los mensajes (no solo en los títulos).
+#[tauri::command]
+pub async fn search_messages(state: State<'_, Arc<AppState>>, query: String) -> Result<Vec<SearchHit>, String> {
+    search_in(state.db.pool(), &query, 40).await
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_words_ignoring_accents_and_case() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT, mode TEXT);
+             CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+             INSERT INTO conversations VALUES ('c1', 'Receta', 'chat');
+             INSERT INTO messages VALUES ('m0', 'c1', 'user', 'Mensaje antiguo sobre el pan de centeno', 1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        crate::database::create_search_index(&mut conn).await.unwrap();
+        drop(conn);
+        sqlx::raw_sql(
+            "INSERT INTO messages VALUES ('m1', 'c1', 'assistant', 'La CANCIÓN del verano', 2);
+             INSERT INTO messages VALUES ('m2', 'c1', 'tool', 'canción oculta', 3);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let hits = search_in(&pool, "cancion", 10).await.unwrap();
+        assert_eq!(hits.len(), 1, "las herramientas no se indexan");
+        assert_eq!(hits[0].message_id, "m1");
+        assert!(hits[0].snippet.contains("⟦CANCIÓN⟧"));
+        // Lo que ya había antes del índice también se encuentra, y por prefijo.
+        assert_eq!(search_in(&pool, "cente", 10).await.unwrap()[0].message_id, "m0");
+        // Comillas u operadores no rompen la consulta.
+        assert!(search_in(&pool, "\"pan\" OR (", 10).await.is_ok());
+        // Al borrar el mensaje sale del índice.
+        sqlx::query("DELETE FROM messages WHERE id = 'm1'").execute(&pool).await.unwrap();
+        assert!(search_in(&pool, "verano", 10).await.unwrap().is_empty());
     }
 }

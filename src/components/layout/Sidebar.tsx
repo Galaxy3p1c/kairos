@@ -8,6 +8,8 @@ import { useConversations, useSettings } from '../../hooks'
 import { startNewConversation, switchMode, folderName } from '../../utils/newConversation'
 import { KairosWordmark } from '../brand/Logo'
 import { UserAvatar } from '../profile/UserAvatar'
+import { useQuery } from '@tanstack/react-query'
+import { searchMessages, type SearchHit } from '../../utils/tauri'
 
 export function Sidebar() {
   const {
@@ -42,6 +44,25 @@ export function Sidebar() {
     (c.mode ?? 'chat') === mode &&
     (!q || c.title?.toLowerCase().includes(q) || c.workspace?.toLowerCase().includes(q))
   )
+
+  // Búsqueda dentro de los mensajes (con una pequeña espera mientras se escribe).
+  const [debounced, setDebounced] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(searchQuery.trim()), 200)
+    return () => clearTimeout(t)
+  }, [searchQuery])
+  const { data: hits = [], isFetching: searching } = useQuery({
+    queryKey: ['search', debounced],
+    queryFn: () => searchMessages(debounced),
+    enabled: debounced.length >= 2,
+    staleTime: 5_000,
+  })
+  const messageHits = debounced.length >= 2 && searchQuery.trim().length >= 2 ? hits : []
+  const openHit = (hit: SearchHit) => {
+    useAppStore.getState().setJumpToMessage(hit.messageId)
+    setActiveConversation(hit.conversationId)
+    setCurrentView(hit.mode === 'code' ? 'code' : 'chat')
+  }
 
   const pinnedConversations = filteredConversations.filter((c) => !c.archivedAt && c.pinned)
   const recentConversations = filteredConversations.filter((c) => !c.archivedAt && !c.pinned)
@@ -159,7 +180,13 @@ export function Sidebar() {
               <div key={i} className="h-16 bg-surface-elevated rounded-lg animate-pulse" />
             ))}
           </div>
-        ) : recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 ? (
+        ) : searchQuery.trim() && recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-full text-center px-4 text-text-muted">
+            <Search className="h-10 w-10 mb-3 opacity-50" />
+            <p className="text-sm">{searching || searchQuery.trim() !== debounced ? 'Buscando…' : 'Sin resultados'}</p>
+            <p className="text-xs mt-1">Se busca en los títulos y en el texto de los mensajes</p>
+          </div>
+        ) : recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4 text-text-muted">
             <MessageSquare className="h-12 w-12 mb-4 opacity-50" />
             <p className="text-sm">{mode === 'code' ? 'No hay sesiones de código' : 'No hay conversaciones aún'}</p>
@@ -209,6 +236,38 @@ export function Sidebar() {
                     ))}
                   </ul>
                 )}
+              </div>
+            )}
+
+            {messageHits.length > 0 && (
+              <div className="mb-4">
+                <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
+                  <Search className="h-3.5 w-3.5" />
+                  En los mensajes ({messageHits.length})
+                </div>
+                <ul className="space-y-1" role="list">
+                  {messageHits.map((hit) => (
+                    <li key={hit.messageId}>
+                      <button
+                        onClick={() => openHit(hit)}
+                        className={cn(
+                          'w-full text-left rounded-lg px-3 py-2 transition-colors hover:bg-surface-elevated',
+                          activeConversationId === hit.conversationId && 'bg-surface-elevated'
+                        )}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs text-text-muted">
+                          {hit.mode === 'code' ? <Code2 className="h-3 w-3 flex-shrink-0" /> : <MessageSquare className="h-3 w-3 flex-shrink-0" />}
+                          <span className="truncate font-medium text-text">{hit.title}</span>
+                          <span className="ml-auto flex-shrink-0">{formatRelativeTime(hit.createdAt)}</span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-text-muted line-clamp-2 break-words">
+                          <span className="text-text-muted/80">{hit.role === 'user' ? 'Tú: ' : 'Kairos: '}</span>
+                          <Highlighted text={hit.snippet} />
+                        </p>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -418,5 +477,21 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
         )}
       </div>
     </li>
+  )
+}
+
+/** Pinta un fragmento de búsqueda resaltando lo que va entre «⟦» y «⟧». */
+function Highlighted({ text }: { text: string }) {
+  const parts = text.split(/(⟦[^⟧]*⟧)/g)
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.startsWith('⟦') ? (
+          <mark key={i} className="rounded bg-accent/25 px-0.5 text-text">{p.slice(1, -1)}</mark>
+        ) : (
+          <span key={i}>{p}</span>
+        )
+      )}
+    </>
   )
 }

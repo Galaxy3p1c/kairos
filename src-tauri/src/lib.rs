@@ -95,6 +95,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::providers::list_providers,
+            commands::conversations::search_messages,
+            commands::providers::transcribe_audio,
             commands::providers::add_provider,
             commands::providers::update_provider,
             commands::providers::delete_provider,

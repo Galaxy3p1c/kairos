@@ -12,6 +12,16 @@ import type {
   Attachment,
 } from '../types'
 
+/** Mensaje en cola (escrito mientras Kairos respondía). */
+export interface QueuedMessage {
+  /** null: empezará una conversación nueva. */
+  conversationId: string | null
+  content: string
+  attachments: import('../types').Attachment[]
+  mode?: import('../types').ConversationMode
+  workspace?: string | null
+}
+
 interface AppState {
   // UI State
   sidebarOpen: boolean
@@ -35,6 +45,12 @@ interface AppState {
   streamingMessageId: string | null
   /** Conversación que está generando la respuesta (solo puede haber una a la vez). */
   streamingConversationId: string | null
+  /** Mensaje escrito mientras Kairos respondía: se envía solo al terminar. */
+  queuedMessage: QueuedMessage | null
+  /** Mensaje al que saltar al abrir la conversación (resultados de búsqueda). */
+  jumpToMessageId: string | null
+  setJumpToMessage: (id: string | null) => void
+  setQueuedMessage: (message: QueuedMessage | null) => void
   /** Herramienta que espera el permiso del usuario. */
   toolApproval: ToolApprovalRequest | null
   /** Llamadas a herramientas que se están ejecutando ahora. */
@@ -169,6 +185,10 @@ export const useAppStore = create<AppState>()(
       isStreaming: false,
       streamingMessageId: null,
       streamingConversationId: null,
+      queuedMessage: null,
+      jumpToMessageId: null,
+      setJumpToMessage: (id) => set({ jumpToMessageId: id }),
+      setQueuedMessage: (message) => set({ queuedMessage: message }),
       toolApproval: null,
       runningToolIds: [],
       editingMessageId: null,
