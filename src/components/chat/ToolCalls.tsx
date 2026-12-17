@@ -1,12 +1,14 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Globe, Search, FileText, FilePen, FolderOpen, Terminal, Plug, ChevronDown,
-  Loader2, Check, X, ShieldAlert, ShieldQuestion,
+  Loader2, Check, X, ShieldAlert, ShieldQuestion, Undo2, FileDiff,
 } from 'lucide-react'
+import { DiffView, diffStats } from './DiffView'
+import { useToast } from '../ui/Toast'
 import { cn } from '../../utils/helpers'
 import { Button } from '../ui'
 import { useAppStore } from '../../stores/appStore'
-import { respondToolApproval } from '../../utils/tauri'
+import { respondToolApproval, revertFileChange } from '../../utils/tauri'
 import type { ToolCall, ToolResult, ToolApprovalRequest } from '../../types'
 
 const TOOL_INFO: Record<string, { label: string; icon: typeof Globe }> = {
@@ -15,6 +17,7 @@ const TOOL_INFO: Record<string, { label: string; icon: typeof Globe }> = {
   list_directory: { label: 'Listar carpeta', icon: FolderOpen },
   read_file: { label: 'Leer archivo', icon: FileText },
   write_file: { label: 'Escribir archivo', icon: FilePen },
+  edit_file: { label: 'Editar archivo', icon: FileDiff },
   run_command: { label: 'Ejecutar comando', icon: Terminal },
 }
 
@@ -39,10 +42,32 @@ export function inputSummary(input: Record<string, unknown> | undefined): string
 
 type Status = 'pending' | 'approval' | 'running' | 'done' | 'error'
 
+/** Nombre corto de un archivo para mostrar (las 2 últimas partes de la ruta). */
+const shortPath = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
+
 export function ToolCallCard({ call, result, status }: { call: ToolCall; result?: ToolResult; status: Status }) {
-  const [expanded, setExpanded] = useState(false)
+  const change = result?.change ?? null
+  const [expanded, setExpanded] = useState(!!change)
+  const [reverting, setReverting] = useState(false)
+  const { error: toastError, success } = useToast()
   const { label, icon: Icon } = toolInfo(call.name)
-  const summary = inputSummary(call.input)
+  const summary = change ? shortPath(change.path) : inputSummary(call.input)
+  const stats = useMemo(() => (change ? diffStats(change.before, change.after) : null), [change])
+
+  const undo = async () => {
+    if (!result?.messageId || !change) return
+    setReverting(true)
+    try {
+      const msg = await revertFileChange(result.messageId, result.toolCallId)
+      const { updateMessage, activeConversationId } = useAppStore.getState()
+      if (activeConversationId) updateMessage(activeConversationId, msg.id, { toolResults: msg.toolResults })
+      success('Cambio deshecho', shortPath(change.path))
+    } catch (err) {
+      toastError('No se pudo deshacer', err instanceof Error ? err.message : String(err))
+    } finally {
+      setReverting(false)
+    }
+  }
 
   return (
     <div
@@ -58,8 +83,16 @@ export function ToolCallCard({ call, result, status }: { call: ToolCall; result?
       >
         <Icon className="h-4 w-4 flex-shrink-0 text-accent" />
         <span className="font-medium text-text flex-shrink-0">{label}</span>
-        {summary && <span className="text-text-muted truncate font-mono text-xs">{summary}</span>}
+        {summary && <span className="text-text-muted truncate font-mono text-xs" title={change?.path}>{summary}</span>}
         <span className="ml-auto flex items-center gap-2 flex-shrink-0">
+          {stats && (
+            <span className={cn('font-mono text-xs', change?.reverted && 'line-through opacity-60')}>
+              {change?.before == null && <span className="text-accent mr-1.5">nuevo</span>}
+              <span className="text-success">+{stats.added}</span>{' '}
+              <span className="text-danger">−{stats.removed}</span>
+            </span>
+          )}
+          {change?.reverted && <span className="text-xs text-text-muted">deshecho</span>}
           {status === 'running' && <Loader2 className="h-4 w-4 animate-spin text-accent" />}
           {status === 'approval' && <span className="text-xs text-warning">Esperando permiso</span>}
           {status === 'done' && <Check className="h-4 w-4 text-success" />}
@@ -67,7 +100,21 @@ export function ToolCallCard({ call, result, status }: { call: ToolCall; result?
           <ChevronDown className={cn('h-4 w-4 text-text-muted transition-transform', expanded && 'rotate-180')} />
         </span>
       </button>
-      {expanded && (
+      {expanded && change && (
+        <div className="border-t border-border px-3 py-2 space-y-2">
+          <DiffView before={change.before} after={change.after} dimmed={change.reverted} />
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-text-muted font-mono truncate mr-auto" title={change.path}>{change.path}</span>
+            {!change.reverted && result?.messageId && (
+              <Button variant="ghost" size="sm" onClick={undo} disabled={reverting}>
+                {reverting ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5 mr-1.5" />}
+                Deshacer
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {expanded && !change && (
         <div className="border-t border-border px-3 py-2 space-y-2">
           <div>
             <div className="text-xs text-text-muted mb-1">Entrada</div>
@@ -109,6 +156,7 @@ export function ToolApprovalCard({ request }: { request: ToolApprovalRequest }) 
   const command = typeof input.command === 'string' ? input.command : null
   const path = typeof input.path === 'string' ? input.path : null
   const content = typeof input.content === 'string' ? input.content : null
+  const isEdit = request.name === 'edit_file' && typeof input.old_string === 'string'
 
   return (
     <div
@@ -132,6 +180,9 @@ export function ToolApprovalCard({ request }: { request: ToolApprovalRequest }) 
       )}
       {path && !command && (
         <div className="text-sm font-mono text-text break-all">{path}</div>
+      )}
+      {isEdit && (
+        <DiffView before={String(input.old_string)} after={String(input.new_string ?? '')} maxHeight="max-h-64" />
       )}
       {content !== null && (
         <pre className="m-0 p-3 bg-bg rounded-lg text-xs font-mono whitespace-pre-wrap break-words max-h-48 overflow-auto text-text-muted">

@@ -181,6 +181,21 @@ pub struct ToolResult {
     pub name: String,
     pub content: String,
     pub is_error: bool,
+    /// Cambio en un archivo (write_file / edit_file), para mostrar el diff y poder deshacerlo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<FileChange>,
+}
+
+/// Contenido de un archivo antes y después de que lo cambiara una herramienta.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    /// `None` si el archivo no existía.
+    pub before: Option<String>,
+    pub after: String,
+    #[serde(default)]
+    pub reverted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -221,10 +236,22 @@ pub struct ChatRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    /// Tokens de entrada totales (incluidos los leídos o escritos en caché).
     pub input: u64,
     pub output: u64,
     pub total: u64,
+    /// Tokens de entrada servidos desde la caché de prompts (más baratos).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read: u64,
+    /// Tokens de entrada guardados en caché en esta petición.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default)]
@@ -448,15 +475,21 @@ impl AiProvider for AnthropicProvider {
     }
 
     async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult> {
-        let messages: Vec<Value> = request.messages.iter().map(Self::message_json).collect();
+        let mut messages: Vec<Value> = request.messages.iter().map(Self::message_json).collect();
+        // Caché de prompts: marca el final de las herramientas, del system y del historial.
+        // En cada vuelta (y en el bucle de herramientas) se reutiliza todo lo anterior a ~10 % del precio.
+        // Por debajo del mínimo de tokens del modelo, la API simplemente no cachea.
+        if let Some(last) = messages.last_mut().and_then(|m| m["content"].as_array_mut()).and_then(|c| c.last_mut()) {
+            last["cache_control"] = json!({ "type": "ephemeral" });
+        }
         let mut body = json!({
             "model": request.model,
             "max_tokens": request.max_tokens,
             "messages": messages,
             "stream": true,
         });
-        if let Some(system) = &request.system {
-            body["system"] = json!(system);
+        if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
+            body["system"] = json!([{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }]);
         }
         if let Some(t) = request.temperature {
             body["temperature"] = json!(t);
@@ -467,6 +500,9 @@ impl AiProvider for AnthropicProvider {
                 .iter()
                 .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
                 .collect::<Vec<_>>());
+            if let Some(last) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+                last["cache_control"] = json!({ "type": "ephemeral" });
+            }
         }
 
         let resp = send_checked(self.request(reqwest::Method::POST, "/v1/messages").json(&body)).await?;
@@ -483,7 +519,11 @@ impl AiProvider for AnthropicProvider {
             };
             match v["type"].as_str().unwrap_or_default() {
                 "message_start" => {
-                    usage.input = v.pointer("/message/usage/input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let u = |k: &str| v.pointer(&format!("/message/usage/{k}")).and_then(Value::as_u64).unwrap_or(0);
+                    usage.cache_read = u("cache_read_input_tokens");
+                    usage.cache_write = u("cache_creation_input_tokens");
+                    // input_tokens no incluye los de caché: se suman para saber el tamaño real del contexto.
+                    usage.input = u("input_tokens") + usage.cache_read + usage.cache_write;
                 }
                 "content_block_start" => {
                     let block = &v["content_block"];
@@ -729,7 +769,7 @@ impl AiProvider for OpenAiCompatProvider {
             if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
                 let input = u["prompt_tokens"].as_u64().unwrap_or(0);
                 let output = u["completion_tokens"].as_u64().unwrap_or(0);
-                result.usage = Some(TokenUsage { input, output, total: input + output });
+                result.usage = Some(TokenUsage { input, output, total: input + output, ..Default::default() });
             }
             Ok(true)
         })
@@ -881,6 +921,7 @@ impl AiProvider for GoogleProvider {
                     input,
                     output,
                     total: u["totalTokenCount"].as_u64().unwrap_or(input + output),
+                    ..Default::default()
                 });
             }
             Ok(true)
@@ -1184,6 +1225,65 @@ mod tests {
         assert_eq!(r.tool_calls[0].input["query"], "clima");
     }
 
+    /// Como mock_sse_server, pero devuelve también el cuerpo de la petición recibida.
+    async fn mock_sse_capture(body: &'static str) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = vec![0u8; 65536];
+            loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_string();
+                if let Some(i) = text.find("\r\n\r\n") {
+                    let len = text[..i]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if req.len() >= i + 4 + len {
+                        let _ = tx.send(text[i + 4..].to_string());
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(body.as_bytes()).await.unwrap();
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn anthropic_prompt_cache() {
+        let (url, body_rx) = mock_sse_capture(concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":3000,\"cache_creation_input_tokens\":500}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Anthropic, Some("k".into()), Some(&url)).unwrap();
+        let mut req = request();
+        req.system = Some("Eres Kairos".into());
+        req.tools = vec![ToolSpec { name: "a".into(), description: "d".into(), input_schema: json!({"type": "object"}) }];
+        let r = p.stream_chat(req, &mut |_| {}).await.unwrap();
+        let u = r.usage.unwrap();
+        assert_eq!((u.input, u.cache_read, u.cache_write, u.output), (3520, 3000, 500, 7));
+
+        let sent: Value = serde_json::from_str(&body_rx.await.unwrap()).unwrap();
+        assert_eq!(sent["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(sent["tools"][0]["cache_control"]["type"], "ephemeral");
+        let last = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["cache_control"]["type"], "ephemeral");
+    }
+
     #[tokio::test]
     async fn openai_tool_calls() {
         let url = mock_sse_server(concat!(
@@ -1218,7 +1318,7 @@ mod tests {
     #[test]
     fn tool_history_formats() {
         let call = ToolCall { id: "c1".into(), name: "t".into(), input: json!({"a": 1}), extra: None };
-        let result = ToolResult { tool_call_id: "c1".into(), name: "t".into(), content: "ok".into(), is_error: false };
+        let result = ToolResult { tool_call_id: "c1".into(), name: "t".into(), content: "ok".into(), is_error: false, change: None };
         let mut req = request();
         req.messages.push(ChatMessage { role: Role::Assistant, blocks: vec![Block::Text("voy".into()), Block::ToolUse(call)] });
         req.messages.push(ChatMessage { role: Role::User, blocks: vec![Block::ToolResult(result)] });

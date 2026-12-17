@@ -10,9 +10,19 @@ import { SettingsPage } from './pages/Settings'
 import { ConnectorsPage } from './pages/Connectors'
 import { SkillsPage } from './pages/Skills'
 import { ToastContainer } from './components/ui/Toast'
+import { PrintView } from './components/chat/PrintView'
+import { QuickAsk, currentWindowLabel } from './components/QuickAsk'
+import { useShortcuts } from './hooks/useShortcuts'
+
+const IS_QUICK = currentWindowLabel() === 'quick'
 
 function App() {
+  return IS_QUICK ? <QuickAsk /> : <MainApp />
+}
+
+function MainApp() {
   const { currentView, setCurrentView } = useAppStore()
+  useShortcuts()
   // Carga proveedores y ajustes desde el backend al arrancar.
   const { providers, isLoading } = useProviders()
   useSettings()
@@ -62,6 +72,7 @@ function App() {
     <>
       <ToastContainer />
       {renderContent()}
+      <PrintView />
     </>
   )
 }

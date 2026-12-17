@@ -348,3 +348,33 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .raven-px * { animation: none !important; }
 }
+
+/* Ventana rápida: sin fondo propio ni barras de desplazamiento */
+body.quick-window { overflow: hidden; background: transparent; }
+
+/* Vista de impresión / PDF de una conversación */
+.print-view { display: none; }
+@media print {
+  body > #root { display: none !important; }
+  .print-view {
+    display: block;
+    color: #111;
+    background: #fff;
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 12pt;
+    line-height: 1.55;
+    padding: 0 8mm;
+  }
+  .print-view h1 { font-size: 20pt; margin: 0 0 2mm; }
+  .print-view .print-meta { color: #666; font-size: 9pt; margin: 0 0 8mm; }
+  .print-view section { margin: 0 0 6mm; break-inside: auto; }
+  .print-view section h2 { font-size: 10pt; text-transform: uppercase; letter-spacing: .05em; color: #555; margin: 0 0 2mm; }
+  .print-view .print-user { border-left: 3px solid #9036e6; padding-left: 4mm; }
+  .print-view pre, .print-view code { background: #f4f4f5 !important; color: #111 !important; white-space: pre-wrap; }
+  .print-view pre { padding: 3mm; border-radius: 2mm; break-inside: avoid; }
+  .print-view * { color: inherit; }
+  .print-view a { color: #5b21b6; }
+  .print-view table { border-collapse: collapse; }
+  .print-view th, .print-view td { border: 1px solid #ddd; padding: 1.5mm 3mm; }
+  body { background: #fff !important; }
+}

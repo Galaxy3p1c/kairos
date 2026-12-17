@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::providers::ToolSpec;
+use crate::providers::{FileChange, ToolSpec};
 
 /// Límite de texto que se devuelve al modelo por cada herramienta.
 pub const MAX_OUTPUT_CHARS: usize = 30_000;
@@ -71,8 +71,23 @@ pub fn file_specs() -> Vec<ToolSpec> {
             }),
         ),
         spec(
+            "edit_file",
+            "Edita un archivo existente sustituyendo un fragmento exacto por otro. Es la forma preferida de cambiar código: \
+             lee antes el archivo, copia en old_string el texto exacto (con su sangría) y con contexto suficiente para que sea único.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Ruta absoluta del archivo" },
+                    "old_string": { "type": "string", "description": "Texto exacto a sustituir; debe aparecer una sola vez salvo con replace_all" },
+                    "new_string": { "type": "string", "description": "Texto nuevo" },
+                    "replace_all": { "type": "boolean", "description": "Sustituir todas las apariciones (por defecto false)" }
+                },
+                "required": ["path", "old_string", "new_string"]
+            }),
+        ),
+        spec(
             "write_file",
-            "Crea o sobrescribe un archivo de texto. Solo funciona dentro de las carpetas autorizadas.",
+            "Crea un archivo nuevo o lo reescribe entero. Para cambiar parte de un archivo existente usa edit_file. Solo funciona dentro de las carpetas autorizadas.",
             json!({
                 "type": "object",
                 "properties": {
@@ -102,7 +117,7 @@ pub fn command_specs() -> Vec<ToolSpec> {
 
 /// Herramientas integradas que modifican cosas y por tanto se consideran peligrosas.
 pub fn is_dangerous(name: &str) -> bool {
-    matches!(name, "write_file" | "run_command")
+    matches!(name, "write_file" | "edit_file" | "run_command")
 }
 
 fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
@@ -118,15 +133,7 @@ pub async fn execute(client: &reqwest::Client, name: &str, input: &Value, folder
         "fetch_url" => fetch_url(client, str_arg(input, "url")?).await,
         "list_directory" => list_directory(&allowed_path(str_arg(input, "path")?, folders, false)?),
         "read_file" => read_file(&allowed_path(str_arg(input, "path")?, folders, false)?),
-        "write_file" => {
-            let path = allowed_path(str_arg(input, "path")?, folders, true)?;
-            let content = input["content"].as_str().ok_or_else(|| anyhow!("Falta el parámetro «content»"))?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, content)?;
-            Ok(format!("Archivo guardado: {} ({} bytes)", path.display(), content.len()))
-        }
+        "write_file" | "edit_file" => file_tool(name, input, folders).map(|(out, _)| out),
         "run_command" => {
             let cwd = match input["cwd"].as_str().filter(|s| !s.trim().is_empty()) {
                 Some(c) => PathBuf::from(expand_home(c)),
@@ -343,6 +350,71 @@ fn read_file(path: &Path) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Escritura de archivos (con registro del cambio para el diff y deshacer)
+// ---------------------------------------------------------------------------
+
+/// Tamaño máximo para guardar el antes/después de un archivo (más grande: sin diff ni deshacer).
+const MAX_CHANGE_BYTES: usize = 400_000;
+
+/// write_file y edit_file. Devuelve el texto para el modelo y el cambio realizado.
+pub fn file_tool(name: &str, input: &Value, folders: &[String]) -> Result<(String, Option<FileChange>)> {
+    let path = allowed_path(str_arg(input, "path")?, folders, name == "write_file")?;
+    let before = match std::fs::read(&path) {
+        Ok(bytes) => Some(String::from_utf8(bytes).map_err(|_| anyhow!("No es un archivo de texto"))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    let (after, summary) = if name == "write_file" {
+        let content = input["content"].as_str().ok_or_else(|| anyhow!("Falta el parámetro «content»"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let verb = if before.is_some() { "reescrito" } else { "creado" };
+        (content.to_string(), format!("Archivo {verb}: {} ({} bytes)", path.display(), content.len()))
+    } else {
+        let current = before.as_deref().ok_or_else(|| anyhow!("No existe: {}", path.display()))?;
+        let old = input["old_string"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("Falta el parámetro «old_string»"))?;
+        let new = input["new_string"].as_str().ok_or_else(|| anyhow!("Falta el parámetro «new_string»"))?;
+        let all = input["replace_all"].as_bool().unwrap_or(false);
+        let count = current.matches(old).count();
+        if count == 0 {
+            bail!("No se encontró old_string en {}. Vuelve a leer el archivo y copia el texto exacto, con su sangría.", path.display());
+        }
+        if count > 1 && !all {
+            bail!("old_string aparece {count} veces en {}: añade más contexto para que sea único o usa replace_all.", path.display());
+        }
+        let after = if all { current.replace(old, new) } else { current.replacen(old, new, 1) };
+        let n = if all { count } else { 1 };
+        (after, format!("Archivo editado: {} ({n} {})", path.display(), if n == 1 { "cambio" } else { "cambios" }))
+    };
+
+    std::fs::write(&path, &after)?;
+    let small = after.len() <= MAX_CHANGE_BYTES && before.as_ref().map_or(true, |b| b.len() <= MAX_CHANGE_BYTES);
+    let change = (small && before.as_deref() != Some(after.as_str())).then(|| FileChange {
+        path: path.to_string_lossy().into_owned(),
+        before,
+        after,
+        reverted: false,
+    });
+    Ok((summary, change))
+}
+
+/// Deshace un cambio si el archivo sigue tal como lo dejó la herramienta.
+pub fn revert_change(change: &FileChange) -> Result<()> {
+    let path = Path::new(&change.path);
+    let current = std::fs::read_to_string(path).ok();
+    if current.as_deref() != Some(change.after.as_str()) {
+        bail!("El archivo ha cambiado después; no se puede deshacer automáticamente.");
+    }
+    match &change.before {
+        Some(text) => std::fs::write(path, text)?,
+        None => std::fs::remove_file(path)?,
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Comandos
 // ---------------------------------------------------------------------------
 
@@ -417,6 +489,45 @@ mod tests {
             decode_ddg_link("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=x"),
             "https://example.com/a?b=1"
         );
+    }
+
+    #[test]
+    fn edit_write_and_revert() {
+        let dir = std::env::temp_dir().join(format!("kairos-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folders = vec![dir.to_string_lossy().into_owned()];
+        let file = dir.join("a.txt");
+        let path = file.to_string_lossy().into_owned();
+
+        // Crear
+        let (_, c) = file_tool("write_file", &json!({"path": path, "content": "uno\ndos\ndos\n"}), &folders).unwrap();
+        let created = c.unwrap();
+        assert_eq!(created.before, None);
+
+        // Editar: ambiguo, luego único, luego todos
+        assert!(file_tool("edit_file", &json!({"path": path, "old_string": "dos", "new_string": "2"}), &folders).is_err());
+        assert!(file_tool("edit_file", &json!({"path": path, "old_string": "tres", "new_string": "3"}), &folders).is_err());
+        let (out, c) = file_tool("edit_file", &json!({"path": path, "old_string": "uno", "new_string": "1"}), &folders).unwrap();
+        assert!(out.contains("1 cambio"));
+        let edit = c.unwrap();
+        assert_eq!(edit.before.as_deref(), Some("uno\ndos\ndos\n"));
+        file_tool("edit_file", &json!({"path": path, "old_string": "dos", "new_string": "2", "replace_all": true}), &folders).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\n2\n2\n");
+
+        // Deshacer solo si el archivo no cambió después
+        assert!(revert_change(&edit).is_err());
+        let (_, last) = file_tool("edit_file", &json!({"path": path, "old_string": "1", "new_string": "uno"}), &folders).unwrap();
+        revert_change(&last.unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\n2\n2\n");
+
+        // Deshacer la creación borra el archivo (forzando el estado que dejó)
+        std::fs::write(&file, &created.after).unwrap();
+        revert_change(&created).unwrap();
+        assert!(!file.exists());
+
+        // Fuera de las carpetas autorizadas
+        assert!(file_tool("write_file", &json!({"path": "/tmp/fuera-kairos.txt", "content": "x"}), &folders).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

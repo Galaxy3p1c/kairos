@@ -3,7 +3,6 @@
 pub mod app;
 pub mod clipboard;
 pub mod conversations;
-pub mod files;
 pub mod messages;
 pub mod notifications;
 pub mod providers;

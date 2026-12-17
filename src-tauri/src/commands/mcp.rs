@@ -80,15 +80,16 @@ pub async fn add_mcp_server(state: State<'_, Arc<AppState>>, server: McpServerIn
     .bind(&server.transport)
     .bind(server.command.as_deref().map(str::trim))
     .bind(serde_json::to_string(&server.args).unwrap_or_default())
-    .bind(serde_json::to_string(&server.env).unwrap_or_default())
+    .bind("{}") // los valores van al llavero
     .bind(server.url.as_deref().map(str::trim))
-    .bind(serde_json::to_string(&server.headers).unwrap_or_default())
+    .bind("{}")
     .bind(server.enabled.unwrap_or(true) as i64)
     .bind(now)
     .bind(now)
     .execute(state.db.pool())
     .await
     .map_err(|e| e.to_string())?;
+    state.tools.save_secrets(&id, &server.env, &server.headers).await.map_err(|e| format!("No se pudo guardar en el llavero: {e}"))?;
 
     let cfg = state.tools.get_server(&id).await.map_err(|e| e.to_string())?;
     if cfg.enabled {
@@ -112,15 +113,16 @@ pub async fn update_mcp_server(
     .bind(&server.transport)
     .bind(server.command.as_deref().map(str::trim))
     .bind(serde_json::to_string(&server.args).unwrap_or_default())
-    .bind(serde_json::to_string(&server.env).unwrap_or_default())
+    .bind("{}") // los valores van al llavero
     .bind(server.url.as_deref().map(str::trim))
-    .bind(serde_json::to_string(&server.headers).unwrap_or_default())
+    .bind("{}")
     .bind(server.enabled.unwrap_or(true) as i64)
     .bind(Utc::now().timestamp())
     .bind(&id)
     .execute(state.db.pool())
     .await
     .map_err(|e| e.to_string())?;
+    state.tools.save_secrets(&id, &server.env, &server.headers).await.map_err(|e| format!("No se pudo guardar en el llavero: {e}"))?;
 
     state.tools.stop(&id).await;
     let cfg = state.tools.get_server(&id).await.map_err(|e| e.to_string())?;
@@ -133,6 +135,7 @@ pub async fn update_mcp_server(
 #[tauri::command]
 pub async fn delete_mcp_server(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     state.tools.stop(&id).await;
+    let _ = state.tools.delete_secrets(&id).await;
     sqlx::query("DELETE FROM mcp_servers WHERE id = ?")
         .bind(&id)
         .execute(state.db.pool())

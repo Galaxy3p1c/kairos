@@ -1,12 +1,15 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { cn, formatRelativeTime } from '../../utils/helpers'
-import { Copy, Check, ChevronDown, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2 } from 'lucide-react'
+import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2 } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { startNewConversation, folderName } from '../../utils/newConversation'
 import { WelcomeIllustration } from '../brand/Illustrations'
 import { RavenMascot } from '../brand/RavenMascot'
 import { Button, Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
+import { resendFrom } from '../../utils/sendMessage'
+import { revertFileChange } from '../../utils/tauri'
+import { useToast } from '../ui/Toast'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { CodeBlock } from './CodeBlock'
 import { ArtifactViewer } from './ArtifactViewer'
@@ -18,11 +21,12 @@ import type { ToolCall, ToolResult } from '../../types'
 interface MessageProps {
   message: {
     id: string
+    conversationId: string
     role: 'user' | 'assistant' | 'system' | 'tool'
     content: string
     toolCalls?: ToolCall[]
     toolResults?: ToolResult[]
-    tokens?: { input: number; output: number; total: number }
+    tokens?: { input: number; output: number; total: number; cacheRead?: number }
     createdAt: number
   }
   isStreaming?: boolean
@@ -32,14 +36,42 @@ interface MessageProps {
   results?: Record<string, ToolResult>
   onRegenerate?: (messageId: string) => void
   onEdit?: (messageId: string, newContent: string) => void
+  /** Cambios de archivos de este turno que aún se pueden deshacer. */
+  turnChanges?: ToolResult[]
   onDelete?: (messageId: string) => void
   onCopy?: (content: string) => void
 }
 
-export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy }: MessageProps) {
+export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy, turnChanges = [] }: MessageProps) {
   const [showActions, setShowActions] = useState(false)
   const [copied, setCopied] = useState(false)
   const messageRef = useRef<HTMLDivElement>(null)
+  const editing = useAppStore((s) => s.editingMessageId === message.id)
+  const busy = useAppStore((s) => s.isStreaming)
+  const [undoing, setUndoing] = useState(false)
+  const { success, error: toastError } = useToast()
+
+  /** Deshace todos los cambios de archivos de la respuesta, del último al primero. */
+  const undoTurn = async () => {
+    setUndoing(true)
+    let done = 0
+    try {
+      for (const r of [...turnChanges].reverse()) {
+        const msg = await revertFileChange(r.messageId!, r.toolCallId)
+        const st = useAppStore.getState()
+        st.updateMessage(message.conversationId, msg.id, { toolResults: msg.toolResults })
+        done++
+      }
+      success('Cambios deshechos', `${done} ${done === 1 ? 'archivo restaurado' : 'archivos restaurados'}`)
+    } catch (err) {
+      toastError(
+        done ? `Se deshicieron ${done}, pero no todos` : 'No se pudo deshacer',
+        typeof err === 'string' ? err : err instanceof Error ? err.message : undefined
+      )
+    } finally {
+      setUndoing(false)
+    }
+  }
 
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
@@ -93,14 +125,29 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
           <span className="text-sm font-medium text-text">{roleLabels[message.role]}</span>
           <span className="text-xs text-text-muted">{formatRelativeTime(message.createdAt)}</span>
           {message.tokens && (
-            <span className="text-xs text-text-muted px-2 py-0.5 bg-surface rounded">
-              {message.tokens.total} tokens
+            <span
+              className="text-xs text-text-muted px-2 py-0.5 bg-surface rounded"
+              title={message.tokens.cacheRead ? `${message.tokens.cacheRead.toLocaleString('es')} tokens de entrada salieron de la caché (≈90 % más baratos)` : undefined}
+            >
+              {message.tokens.total.toLocaleString('es')} tokens
+              {!!message.tokens.cacheRead && (
+                <span className="text-accent"> · {Math.round((message.tokens.cacheRead / Math.max(1, message.tokens.input)) * 100)} % en caché</span>
+              )}
             </span>
           )}
         </div>}
 
-        {(hasText || isUser || (isStreaming && !hasCalls) || (isTool && message.toolResults)) && (
-          <div className={cn('prose prose-sm max-w-none', roleColors[message.role], 'rounded-lg p-4 relative')}>
+        {editing ? (
+          <EditBox
+            initial={message.content}
+            onCancel={() => useAppStore.getState().setEditingMessage(null)}
+            onSave={(text) => resendFrom(message.id, text)}
+          />
+        ) : (hasText || isUser || (isStreaming && !hasCalls) || (isTool && message.toolResults)) && (
+          <div
+            className={cn('prose prose-sm max-w-none', roleColors[message.role], 'rounded-lg p-4 relative')}
+            style={{ fontSize: 'var(--chat-font-size, 15px)' }}
+          >
             {isTool && message.toolResults ? (
               <ToolResults results={message.toolResults} />
             ) : isStreaming && !hasText ? (
@@ -133,8 +180,39 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
           </div>
         )}
 
+        {/* Acciones del mensaje del usuario */}
+        {isUser && !editing && !busy && showActions && (
+          <div className="flex items-center gap-1 mt-1.5 animate-in">
+            <Tooltip content="Editar y reenviar (↑)">
+              <Button variant="ghost" size="icon" onClick={() => useAppStore.getState().setEditingMessage(message.id)} aria-label="Editar mensaje">
+                <Edit2 className="h-4 w-4" />
+              </Button>
+            </Tooltip>
+            <Tooltip content="Copiar">
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => { onCopy?.(message.content); setCopied(true); setTimeout(() => setCopied(false), 2000) }}
+                aria-label="Copiar mensaje"
+              >
+                {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+              </Button>
+            </Tooltip>
+          </div>
+        )}
+
+        {/* Deshacer todos los cambios de archivos de esta respuesta */}
+        {isAssistant && !isStreaming && !busy && turnChanges.length > 0 && (
+          <div className="mt-2">
+            <Button variant="secondary" size="sm" onClick={undoTurn} disabled={undoing}>
+              {undoing ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5 mr-1.5" />}
+              Deshacer todos los cambios ({turnChanges.length} {turnChanges.length === 1 ? 'archivo' : 'archivos'})
+            </Button>
+          </div>
+        )}
+
         {/* Message actions */}
-        {isAssistant && hasText && !isStreaming && showActions && (
+        {isAssistant && hasText && !isStreaming && !busy && showActions && (
           <div className="flex items-center gap-1 mt-2 opacity-0 animate-in transition-opacity">
             {onCopy && (
               <Tooltip content="Copiar">
@@ -171,6 +249,47 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
             )}
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+/** Cuadro para editar un mensaje propio y reenviarlo. */
+function EditBox({ initial, onSave, onCancel }: { initial: string; onSave: (text: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState(initial)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [])
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 360)}px`
+  }, [text])
+  const canSave = text.trim().length > 0
+  return (
+    <div className="rounded-lg border border-accent/40 bg-surface-elevated p-3 animate-in">
+      <textarea
+        ref={ref}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onCancel() }
+          if (e.key === 'Enter' && !e.shiftKey && canSave) { e.preventDefault(); onSave(text) }
+        }}
+        rows={1}
+        className="block w-full bg-transparent resize-none outline-none focus-visible:outline-none focus-visible:shadow-none text-text leading-6"
+        style={{ fontSize: 'var(--chat-font-size, 15px)' }}
+        aria-label="Editar mensaje"
+      />
+      <div className="flex items-center justify-end gap-2 mt-2">
+        <span className="text-xs text-text-muted mr-auto">Se borrará lo que viene después y Kairos responderá de nuevo</span>
+        <Button variant="ghost" size="sm" onClick={onCancel}>Cancelar</Button>
+        <Button variant="primary" size="sm" onClick={() => onSave(text)} disabled={!canSave}>Enviar</Button>
       </div>
     </div>
   )
@@ -221,7 +340,7 @@ export function ChatArea() {
   // Los resultados de herramientas se muestran dentro de la llamada que los pidió.
   const resultsById: Record<string, ToolResult> = {}
   for (const m of conversationMessages) {
-    m.toolResults?.forEach((r) => { resultsById[r.toolCallId] = r })
+    m.toolResults?.forEach((r) => { resultsById[r.toolCallId] = { ...r, messageId: m.id } })
   }
   const visibleMessages = conversationMessages.filter((m) => m.role !== 'tool')
 
@@ -236,18 +355,38 @@ export function ChatArea() {
     scrollToBottom()
   }, [conversationMessages.length, isStreaming, toolApproval, scrollToBottom])
 
+  /** Regenera: vuelve a enviar el mensaje del usuario que originó esta respuesta. */
   const handleRegenerate = (messageId: string) => {
-    const msgIndex = conversationMessages.findIndex(m => m.id === messageId)
-    if (msgIndex > 0) {
-      const userMessage = conversationMessages[msgIndex - 1]
-      if (userMessage.role === 'user') {
-        // Eliminar mensaje asistente y regenerar
-        const newMessages = conversationMessages.slice(0, msgIndex)
-        useAppStore.getState().setMessages(activeConversationId!, newMessages)
-        // Re-enviar
-        // TODO: implementar regeneración real
+    if (isStreaming) return
+    const idx = conversationMessages.findIndex((m) => m.id === messageId)
+    for (let k = idx - 1; k >= 0; k--) {
+      if (conversationMessages[k].role === 'user') {
+        resendFrom(conversationMessages[k].id)
+        return
       }
     }
+  }
+
+  // Cambios de archivos pendientes de cada turno, asociados a su última respuesta.
+  const turnChangesByMessage: Record<string, ToolResult[]> = {}
+  {
+    let pending: ToolResult[] = []
+    let lastAssistant: string | null = null
+    const flush = () => {
+      if (lastAssistant && pending.length) turnChangesByMessage[lastAssistant] = pending
+      pending = []
+      lastAssistant = null
+    }
+    for (const m of conversationMessages) {
+      if (m.role === 'user') flush()
+      else if (m.role === 'assistant') lastAssistant = m.id
+      else if (m.role === 'tool') {
+        m.toolResults?.forEach((r) => {
+          if (r.change && !r.change.reverted) pending.push({ ...r, messageId: m.id })
+        })
+      }
+    }
+    flush()
   }
 
   const handleCopy = (content: string) => {
@@ -294,7 +433,8 @@ export function ChatArea() {
       aria-live="polite"
       aria-label={`Conversación: ${conversation?.title || 'Sin título'}`}
     >
-      <div className="flex-1 overflow-y-auto p-4 space-y-4" style={{ scrollBehavior: 'smooth' }}>
+      <div className="flex-1 overflow-y-auto p-4" style={{ scrollBehavior: 'smooth' }}>
+       <div className="mx-auto space-y-4" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
         {visibleMessages.map((message, i) => (
           <Message
             key={message.id}
@@ -304,6 +444,7 @@ export function ChatArea() {
             results={resultsById}
             onRegenerate={handleRegenerate}
             onCopy={handleCopy}
+            turnChanges={turnChangesByMessage[message.id]}
           />
         ))}
 
@@ -330,6 +471,7 @@ export function ChatArea() {
         )}
 
         <div ref={messagesEndRef} />
+       </div>
       </div>
 
       {/* Composer will be rendered separately */}

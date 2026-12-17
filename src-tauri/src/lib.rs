@@ -18,8 +18,8 @@ use tokio::sync::{oneshot, Mutex, Notify};
 use tools::ToolRegistry;
 use tauri_plugin_global_shortcut::ShortcutState;
 
-/// Atajo global que muestra y enfoca la ventana principal.
-pub const QUICK_WINDOW_SHORTCUT: &str = "CmdOrCtrl+Shift+Q";
+/// Atajo global que abre la ventana rápida para preguntar sin abrir la app.
+pub const QUICK_WINDOW_SHORTCUT: &str = "Alt+Space";
 
 pub struct AppState {
     pub db: Database,
@@ -46,11 +46,7 @@ pub fn run() {
                 return;
             }
             if shortcut.into_string().eq_ignore_ascii_case(&normalized_quick_shortcut()) {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                commands::window::toggle_quick_window(app);
             }
         })
         .build();
@@ -76,7 +72,7 @@ pub fn run() {
 
             let keyring = Arc::new(KeyringManager::new());
             let providers = ProviderManager::new(db.pool().clone(), keyring.clone());
-            let tools = ToolRegistry::new(db.pool().clone());
+            let tools = ToolRegistry::new(db.pool().clone(), keyring.clone());
             let skills_dir = app.path().app_data_dir()?.join("skills");
             let _ = std::fs::create_dir_all(&skills_dir);
             app.manage(Arc::new(AppState {
@@ -115,10 +111,19 @@ pub fn run() {
             commands::conversations::archive_conversation,
             commands::conversations::delete_conversation,
             commands::conversations::set_conversation_workspace,
+            commands::conversations::set_conversation_model,
+            commands::conversations::set_conversation_pinned,
+            commands::conversations::list_workspace_files,
+            commands::conversations::read_workspace_file,
+            commands::system::export_file,
+            commands::system::print_window,
+            commands::window::hide_quick_window,
+            commands::window::quick_submit,
             commands::messages::send_message,
             commands::messages::stream_message,
             commands::messages::respond_tool_approval,
             commands::messages::cancel_stream,
+            commands::messages::revert_file_change,
             commands::skills::list_skills,
             commands::skills::read_skill,
             commands::skills::install_skill,
@@ -136,10 +141,6 @@ pub fn run() {
             commands::settings::update_settings,
             commands::shortcuts::register_global_hotkey,
             commands::shortcuts::unregister_global_hotkey,
-            commands::files::read_file,
-            commands::files::write_file,
-            commands::files::pick_file,
-            commands::files::save_file,
             commands::app::get_app_version,
             commands::app::check_for_updates,
             commands::app::install_update,

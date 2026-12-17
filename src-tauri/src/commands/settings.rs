@@ -38,6 +38,12 @@ pub struct Settings {
     pub user_about: String,
     /// Cómo quiere el usuario que le respondan.
     pub user_instructions: String,
+    /// Ancho del chat: "narrow", "normal" o "wide".
+    pub chat_width: String,
+    /// Plantillas de prompts guardadas: [{ name, text }].
+    pub prompt_templates: Vec<Value>,
+    /// Avisar con una notificación del sistema cuando termine una respuesta y Kairos no esté delante.
+    pub notify_on_done: bool,
 }
 
 impl Default for Settings {
@@ -64,11 +70,17 @@ impl Default for Settings {
             user_color: "#00d4aa".into(),
             user_about: String::new(),
             user_instructions: String::new(),
+            chat_width: "normal".into(),
+            prompt_templates: vec![],
+            notify_on_done: true,
         }
     }
 }
 
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 24] = [
+    "chatWidth",
+    "promptTemplates",
+    "notifyOnDone",
     "theme",
     "accentColor",
     "language",

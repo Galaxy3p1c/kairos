@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { Search, Plus, ChevronDown, ChevronRight, MessageSquare, Settings, Archive, X, Code2, Plug, FolderOpen, Sparkles } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Search, Plus, ChevronDown, ChevronRight, MessageSquare, Settings, Archive, X, Code2, Plug, FolderOpen, Sparkles, Pin, PinOff, Pencil, FileDown, Printer, MoreHorizontal, Trash2 } from 'lucide-react'
+import { togglePin, renameConversation, removeConversation, exportMarkdown, printConversation } from '../../utils/conversationActions'
 import { cn, formatRelativeTime } from '../../utils/helpers'
 import { Button, Input } from '../ui'
 import { useAppStore } from '../../stores/appStore'
@@ -23,6 +24,13 @@ export function Sidebar() {
   const { conversations, isLoading, createConversation, archiveConversation, deleteConversation } = useConversations()
   const { settings } = useSettings()
   const [searchQuery, setSearchQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  // ⌘K enfoca la búsqueda.
+  useEffect(() => {
+    const focus = () => { searchRef.current?.focus(); searchRef.current?.select() }
+    window.addEventListener('kairos:focus-search', focus)
+    return () => window.removeEventListener('kairos:focus-search', focus)
+  }, [])
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
     recent: true,
     archived: false,
@@ -35,7 +43,8 @@ export function Sidebar() {
     (!q || c.title?.toLowerCase().includes(q) || c.workspace?.toLowerCase().includes(q))
   )
 
-  const recentConversations = filteredConversations.filter((c) => !c.archivedAt)
+  const pinnedConversations = filteredConversations.filter((c) => !c.archivedAt && c.pinned)
+  const recentConversations = filteredConversations.filter((c) => !c.archivedAt && !c.pinned)
   const archivedConversations = filteredConversations.filter((c) => c.archivedAt)
 
   const handleResize = (e: React.MouseEvent) => {
@@ -133,8 +142,10 @@ export function Sidebar() {
       <div className="p-4 border-b border-border">
         <Input
           placeholder={mode === 'code' ? 'Buscar sesiones...' : 'Buscar conversaciones...'}
+          ref={searchRef}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Escape') { setSearchQuery(''); e.currentTarget.blur() } }}
           leftIcon={<Search className="h-4 w-4" />}
           className="max-w-full"
         />
@@ -148,7 +159,7 @@ export function Sidebar() {
               <div key={i} className="h-16 bg-surface-elevated rounded-lg animate-pulse" />
             ))}
           </div>
-        ) : recentConversations.length === 0 && archivedConversations.length === 0 ? (
+        ) : recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4 text-text-muted">
             <MessageSquare className="h-12 w-12 mb-4 opacity-50" />
             <p className="text-sm">{mode === 'code' ? 'No hay sesiones de código' : 'No hay conversaciones aún'}</p>
@@ -156,6 +167,25 @@ export function Sidebar() {
           </div>
         ) : (
           <>
+            {pinnedConversations.length > 0 && (
+              <div className="mb-4">
+                <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
+                  <Pin className="h-3.5 w-3.5" />
+                  Fijadas
+                </div>
+                <ul className="space-y-1" role="list">
+                  {pinnedConversations.map((conv) => (
+                    <ConversationItem
+                      key={conv.id}
+                      conversation={conv}
+                      isActive={activeConversationId === conv.id}
+                      onClick={() => { setActiveConversation(conv.id); setCurrentView(mode) }}
+                      onArchive={() => archiveConversation(conv.id)}
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
             {recentConversations.length > 0 && (
               <div className="mb-4">
                 <button
@@ -175,7 +205,6 @@ export function Sidebar() {
                         isActive={activeConversationId === conv.id}
                         onClick={() => { setActiveConversation(conv.id); setCurrentView(mode) }}
                         onArchive={() => archiveConversation(conv.id)}
-                        onDelete={() => deleteConversation(conv.id)}
                       />
                     ))}
                   </ul>
@@ -202,7 +231,6 @@ export function Sidebar() {
                         isActive={activeConversationId === conv.id}
                         onClick={() => { setActiveConversation(conv.id); setCurrentView(mode) }}
                         onArchive={() => archiveConversation(conv.id)}
-                        onDelete={() => deleteConversation(conv.id)}
                         isArchived
                       />
                     ))}
@@ -251,38 +279,88 @@ interface ConversationItemProps {
     title?: string
     updatedAt: number
     archivedAt?: number
+    pinned?: boolean
     workspace?: string | null
   }
   isActive: boolean
   onClick: () => void
   onArchive: () => void
-  onDelete: () => void
   isArchived?: boolean
 }
 
-function ConversationItem({ conversation, isActive, onClick, onArchive, onDelete, isArchived }: ConversationItemProps) {
-  const [showMenu, setShowMenu] = useState(false)
+function ConversationItem({ conversation, isActive, onClick, onArchive, isArchived }: ConversationItemProps) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  const [title, setTitle] = useState(conversation.title ?? '')
+
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    window.addEventListener('keydown', esc)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('keydown', esc)
+      window.removeEventListener('resize', close)
+    }
+  }, [menu])
+
+  const openMenu = (x: number, y: number) =>
+    setMenu({ x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 280) })
+
+  const startRename = () => {
+    setTitle(conversation.title ?? '')
+    setRenaming(true)
+  }
+  const commitRename = () => {
+    setRenaming(false)
+    if (title.trim() && title.trim() !== conversation.title) renameConversation(conversation.id, title)
+  }
+
+  const items = [
+    { label: conversation.pinned ? 'Soltar' : 'Fijar arriba', icon: conversation.pinned ? PinOff : Pin, run: () => togglePin(conversation.id, !conversation.pinned) },
+    { label: 'Renombrar', icon: Pencil, run: startRename },
+    { label: 'Exportar a Markdown', icon: FileDown, run: () => exportMarkdown(conversation.id) },
+    { label: 'Imprimir o guardar PDF', icon: Printer, run: () => printConversation(conversation.id) },
+    { label: isArchived ? 'Desarchivar' : 'Archivar', icon: Archive, run: onArchive },
+    { label: 'Eliminar', icon: Trash2, run: () => removeConversation(conversation.id, conversation.title), danger: true },
+  ]
 
   return (
     <li>
-      <div className="relative">
-        <button
-          onClick={onClick}
-          className={cn(
-            'w-full px-3 py-2.5 rounded-lg text-left transition-all duration-fast',
-            'hover:bg-surface-elevated',
-            'focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-surface',
-            isActive && 'bg-accent/10 text-accent',
-            'group'
-          )}
-          aria-current={isActive ? 'true' : 'false'}
-        >
-          <div className="flex items-start gap-3 min-w-0">
-            <div className={cn(
-              'flex-1 min-w-0',
-              isActive ? 'text-accent' : 'text-text'
-            )}>
-              <p className="font-medium truncate">{conversation.title || 'Nueva conversación'}</p>
+      <div className="relative group" onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY) }}>
+        {renaming ? (
+          <input
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitRename()
+              if (e.key === 'Escape') setRenaming(false)
+            }}
+            maxLength={120}
+            className="w-full px-3 py-2.5 rounded-lg bg-surface-elevated border border-accent/50 text-sm font-medium text-text outline-none"
+            aria-label="Nuevo nombre"
+          />
+        ) : (
+          <button
+            onClick={onClick}
+            onDoubleClick={startRename}
+            className={cn(
+              'w-full px-3 py-2.5 pr-9 rounded-lg text-left transition-all duration-fast',
+              'hover:bg-surface-elevated',
+              'focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              isActive && 'bg-accent/10 text-accent'
+            )}
+            aria-current={isActive ? 'true' : 'false'}
+          >
+            <div className={cn('min-w-0', isActive ? 'text-accent' : 'text-text')}>
+              <p className="font-medium truncate flex items-center gap-1.5">
+                {conversation.pinned && <Pin className="h-3 w-3 flex-shrink-0 text-accent" />}
+                <span className="truncate">{conversation.title || 'Nueva conversación'}</span>
+              </p>
               <p className="text-xs text-text-muted truncate mt-0.5 flex items-center gap-1">
                 {conversation.workspace && (
                   <>
@@ -294,34 +372,47 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, onDelete
                 <span className="flex-shrink-0">{formatRelativeTime(conversation.updatedAt)}</span>
               </p>
             </div>
-            <button
-              onClick={(e) => { e.stopPropagation(); setShowMenu(!showMenu) }}
-              className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity hover:bg-border-input text-text-muted"
-              aria-label="Más opciones"
-            >
-              <MoreVertical className="h-4 w-4" />
-            </button>
-          </div>
-        </button>
+          </button>
+        )}
+        {!renaming && (
+          <button
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              openMenu(r.left, r.bottom + 4)
+            }}
+            className={cn(
+              'absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded transition-opacity hover:bg-border-input text-text-muted',
+              menu ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+            )}
+            aria-label="Más opciones"
+            aria-haspopup="menu"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+        )}
 
-        {showMenu && (
+        {menu && (
           <>
-            <div className="fixed inset-0 z-40" onClick={() => setShowMenu(false)} />
-            <div className="absolute right-0 top-full z-50 mt-1 w-40 bg-surface-elevated border border-border rounded-lg shadow-lg py-1 animate-in">
-              <button
-                onClick={() => { onArchive(); setShowMenu(false) }}
-                className="w-full px-3 py-2 text-sm flex items-center gap-2 text-left hover:bg-accent/10 text-text"
-              >
-                {isArchived ? <Archive className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
-                {isArchived ? 'Desarchivar' : 'Archivar'}
-              </button>
-              <button
-                onClick={() => { onDelete(); setShowMenu(false) }}
-                className="w-full px-3 py-2 text-sm flex items-center gap-2 text-left hover:bg-danger/10 text-danger"
-              >
-                <Trash2 className="h-4 w-4" />
-                Eliminar
-              </button>
+            <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null) }} />
+            <div
+              className="fixed z-50 w-52 bg-surface-elevated border border-border rounded-lg shadow-xl py-1 animate-in"
+              style={{ left: menu.x, top: menu.y }}
+              role="menu"
+            >
+              {items.map((it) => (
+                <button
+                  key={it.label}
+                  role="menuitem"
+                  onClick={() => { setMenu(null); it.run() }}
+                  className={cn(
+                    'w-full px-3 py-2 text-sm flex items-center gap-2.5 text-left',
+                    it.danger ? 'text-danger hover:bg-danger/10' : 'text-text hover:bg-accent/10'
+                  )}
+                >
+                  <it.icon className="h-4 w-4" />
+                  {it.label}
+                </button>
+              ))}
             </div>
           </>
         )}
@@ -329,19 +420,3 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, onDelete
     </li>
   )
 }
-
-// Icons needed
-const MoreVertical = ({ className }: { className?: string }) => (
-  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <circle cx="12" cy="12" r="1" />
-    <circle cx="12" cy="5" r="1" />
-    <circle cx="12" cy="19" r="1" />
-  </svg>
-)
-
-const Trash2 = ({ className }: { className?: string }) => (
-  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <polyline points="3 6 5 6 21 6" />
-    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-  </svg>
-)

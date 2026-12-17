@@ -7,7 +7,7 @@ use tauri::Manager;
 const DB_NAME: &str = "nexus.db";
 
 /// Versión actual del esquema (PRAGMA user_version).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone)]
 pub struct Database {
@@ -99,6 +99,12 @@ impl Database {
         }
         if !cols.iter().any(|c| c == "workspace") {
             sqlx::query("ALTER TABLE conversations ADD COLUMN workspace TEXT").execute(&mut *conn).await?;
+        }
+        // v4: conversaciones fijadas.
+        if !cols.iter().any(|c| c == "pinned") {
+            sqlx::query("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                .execute(&mut *conn)
+                .await?;
         }
 
         // Versiones antiguas guardaban el tipo de proveedor como número.

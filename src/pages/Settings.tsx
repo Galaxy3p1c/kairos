@@ -5,6 +5,7 @@ import {
   Moon, Sun, Monitor, Check, ChevronRight, Download, Upload,
   Brain, Zap, Globe, Settings, RefreshCw, Edit2, CheckCircle, X, Wrench,
 } from 'lucide-react'
+import { SHORTCUTS } from '../hooks/useShortcuts'
 import { Button, Input, Select, Modal } from '@/components/ui'
 import { useAppStore } from '@/stores/appStore'
 import { useProviders } from '@/hooks'
@@ -122,6 +123,16 @@ export function SettingsPage() {
           </div>
           <div className="flex items-center justify-between">
             <div>
+              <p className="font-medium text-text">Avisar cuando Kairos termine</p>
+              <p className="text-sm text-text-muted">Notificación del sistema si estás en otra app mientras responde o pide permiso</p>
+            </div>
+            <Switch
+              checked={settings.notifyOnDone ?? true}
+              onChange={(checked) => updateSettings({ notifyOnDone: checked })}
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
               <p className="font-medium text-text">Actualizaciones automáticas</p>
               <p className="text-sm text-text-muted">Descargar e instalar actualizaciones automáticamente</p>
             </div>
@@ -230,7 +241,7 @@ export function SettingsPage() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-text mb-2">Tamaño de fuente: {settings.fontSize}px</label>
+            <label className="block text-sm font-medium text-text mb-2">Tamaño de letra del chat: {settings.fontSize}px</label>
             <input
               type="range"
               min="12"
@@ -239,6 +250,27 @@ export function SettingsPage() {
               onChange={(e) => updateSettings({ fontSize: Number(e.target.value) })}
               className="w-full h-2 bg-surface border border-border-input rounded-lg appearance-none accent-accent"
             />
+          </div>
+          <div>
+            <p className="block text-sm font-medium text-text mb-2">Ancho del chat</p>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Ancho del chat">
+              {([['narrow', 'Estrecho'], ['normal', 'Normal'], ['wide', 'Ancho']] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  role="radio"
+                  aria-checked={(settings.chatWidth ?? 'normal') === value}
+                  onClick={() => updateSettings({ chatWidth: value })}
+                  className={cn(
+                    'px-3 py-2 rounded-lg border text-sm transition-colors',
+                    (settings.chatWidth ?? 'normal') === value
+                      ? 'border-accent bg-accent/10 text-accent'
+                      : 'border-border text-text-muted hover:text-text hover:border-accent/50'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex items-center justify-between">
             <div>
@@ -335,16 +367,7 @@ export function SettingsPage() {
         Atajos de teclado
       </h3>
       <div className="space-y-2">
-        {[
-          { action: 'Nueva conversación', keys: 'Cmd + N' },
-          { action: 'Ventana rápida', keys: 'Cmd + Shift + Q' },
-          { action: 'Toggle sidebar', keys: 'Cmd + B' },
-          { action: 'Configuración', keys: 'Cmd + ,' },
-          { action: 'Dictado', keys: 'Cmd + Shift + D' },
-          { action: 'Buscar', keys: 'Cmd + K' },
-          { action: 'Siguiente chat', keys: 'Cmd + ]' },
-          { action: 'Chat anterior', keys: 'Cmd + [' },
-        ].map((shortcut) => (
+        {SHORTCUTS.map((shortcut) => (
           <div key={shortcut.action} className="flex items-center justify-between px-4 py-3 bg-surface border border-border rounded-lg">
             <span className="text-text">{shortcut.action}</span>
             <kbd className="px-3 py-1 bg-surface-elevated border border-border-input rounded text-sm font-mono text-text-muted">

@@ -1,15 +1,18 @@
-import { useRef, useState, useEffect, useCallback } from 'react'
+import { useRef, useState, useEffect } from 'react'
 import { cn, fileToBase64, getMimeType, isImage, isTextFile } from '../../utils/helpers'
 import {
   Send, Plus, Mic, MicOff, Paperclip, X, ChevronUp, ChevronDown,
-  Image as ImageIcon, FileText, Code, AlertCircle, CheckCircle, Square, ArrowUp, FolderOpen, Sparkles
+  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload,
 } from 'lucide-react'
-import { startNewConversation, changeProject, pickProjectFolder, folderName } from '../../utils/newConversation'
-import { Button, Tooltip, Input } from '../ui'
+import { useQuery } from '@tanstack/react-query'
+import { sendChatMessage } from '../../utils/sendMessage'
+import { PromptTemplates } from './PromptTemplates'
+import { changeProject, pickProjectFolder, folderName } from '../../utils/newConversation'
+import { Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
-import { streamMessage, cancelStream } from '../../utils/tauri'
-import { useQueryClient } from '@tanstack/react-query'
+import { cancelStream, listWorkspaceFiles, readWorkspaceFile } from '../../utils/tauri'
 import { UsageIndicator } from './UsageIndicator'
+import { ModelPicker } from './ModelPicker'
 import { RavenMascot } from '../brand/RavenMascot'
 import { useSkills } from '../../hooks'
 import { useToast } from '../ui/Toast'
@@ -29,17 +32,12 @@ export function Composer() {
     selectedProviderId,
     selectedModelId,
     isStreaming,
-    streamingMessageId,
-    addMessage,
-    updateMessage,
-    setStreaming,
     conversations,
     providers,
     messages,
   } = useAppStore()
   // El cuervo se posa en la barra solo antes del primer mensaje de la conversación.
   const beforeFirstPrompt = !isStreaming && (!activeConversationId || !(messages[activeConversationId]?.length))
-  const queryClient = useQueryClient()
   const { error: toastError } = useToast()
 
   const [content, setContent] = useState('')
@@ -98,88 +96,83 @@ export function Composer() {
 
   const handleSend = async () => {
     if (!canSend) return
-
-    const messageContent = content.trim()
+    const messageContent = content
     const messageAttachments = [...attachments]
     setContent('')
     setAttachments([])
     setShowAttachments(false)
-
-    let convId = activeConversationId
-    if (!convId) {
-      const mode = useAppStore.getState().currentView === 'code' ? 'code' : 'chat'
-      const conv = await startNewConversation({ mode, workspace: pendingWorkspace })
-      if (!conv) {
-        setContent(messageContent)
-        return
-      }
-      convId = conv.id
+    const sent = await sendChatMessage({
+      content: messageContent,
+      attachments: messageAttachments,
+      workspace: activeConversationId ? undefined : pendingWorkspace,
+    })
+    if (!sent) {
+      setContent(messageContent)
+      setAttachments(messageAttachments)
+    } else if (!activeConversationId) {
       setPendingWorkspace(null)
     }
-    const store = useAppStore.getState()
-    const now = Date.now()
-    const cid = convId
-    const tempUserId = `temp-user-${now}`
-    const placeholderId = `streaming-${now}`
-    store.addMessage(convId, { id: tempUserId, conversationId: convId, role: 'user', content: messageContent, createdAt: now })
-    store.addMessage(convId, { id: placeholderId, conversationId: convId, role: 'assistant', content: '', createdAt: now })
-    setStreaming(true, placeholderId)
+  }
 
-    // Burbuja del asistente que recibe el texto ahora mismo (null entre rondas de herramientas).
-    let current: string | null = placeholderId
-    let text = ''
-    const ensurePlaceholder = () => {
-      if (current) return current
-      current = `streaming-${Date.now()}`
-      text = ''
-      useAppStore.getState().addMessage(convId, {
-        id: current, conversationId: convId, role: 'assistant', content: '', createdAt: Date.now(),
-      })
-      setStreaming(true, current)
-      return current
+  // Otros componentes pueden pedir el foco o insertar texto (atajos, plantillas).
+  useEffect(() => {
+    const focus = () => textareaRef.current?.focus()
+    const insert = (e: Event) => {
+      const text = (e as CustomEvent<string>).detail
+      setContent((c) => (c.trim() ? `${c.replace(/\s+$/, '')}\n\n${text}` : text))
+      setTimeout(focus, 0)
     }
+    window.addEventListener('kairos:focus-composer', focus)
+    window.addEventListener('kairos:insert-text', insert)
+    return () => {
+      window.removeEventListener('kairos:focus-composer', focus)
+      window.removeEventListener('kairos:insert-text', insert)
+    }
+  }, [])
 
-    await streamMessage(
-      convId,
-      { content: messageContent, attachments: messageAttachments },
-      {
-        onUser: (saved) => updateMessage(convId, tempUserId, saved),
-        onChunk: (chunk) => {
-          const id = ensurePlaceholder()
-          text += chunk
-          updateMessage(convId, id, { content: text })
-        },
-        onStep: (saved) => {
-          if (current) updateMessage(convId, current, saved)
-          else useAppStore.getState().addMessage(convId, saved)
-          current = null
-          setStreaming(true)
-        },
-        onToolApproval: (req) => {
-          useAppStore.getState().setToolApproval({ ...req, conversationId: convId })
-        },
-        onToolStart: (id) => useAppStore.getState().setToolRunning(id, true),
-        onTool: (saved) => {
-          const st = useAppStore.getState()
-          saved.toolResults?.forEach((r) => st.setToolRunning(r.toolCallId, false))
-          st.addMessage(convId, saved)
-          ensurePlaceholder()
-        },
-        onDone: (final) => {
-          if (current) updateMessage(convId, current, final)
-          else useAppStore.getState().addMessage(convId, final)
-          setStreaming(false)
-          queryClient.invalidateQueries({ queryKey: ['conversations'] })
-          queryClient.invalidateQueries({ queryKey: ['usage'] })
-        },
-        onError: (err) => {
-          if (current) useAppStore.getState().removeMessage(convId, current)
-          setStreaming(false)
-          if (err !== 'Respuesta detenida') toastError('No se pudo obtener respuesta', err)
-          queryClient.invalidateQueries({ queryKey: ['conversations'] })
-        },
-      }
-    )
+  // Menciones de archivos del proyecto con «@».
+  const [cursor, setCursor] = useState(0)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
+  const mentionMatch = /(^|\s)@([^\s@]*)$/.exec(content.slice(0, cursor))
+  const mentionQuery = activeConv?.workspace && mentionMatch ? mentionMatch[2] : undefined
+  const { data: projectFiles = [] } = useQuery({
+    queryKey: ['workspace-files', activeConversationId, activeConv?.workspace],
+    queryFn: () => listWorkspaceFiles(activeConversationId!),
+    enabled: !!activeConversationId && !!activeConv?.workspace && mentionQuery !== undefined,
+    staleTime: 30_000,
+  })
+  const mentionOptions = mentionQuery !== undefined
+    ? rankFiles(projectFiles, mentionQuery).slice(0, 8)
+    : []
+  const mentionOpen = mentionOptions.length > 0 && !mentionDismissed && !slashOpen
+  useEffect(() => {
+    setMentionIndex(0)
+    if (mentionQuery === undefined) setMentionDismissed(false)
+  }, [mentionQuery])
+
+  const pickMention = async (path: string) => {
+    if (!activeConversationId || !mentionMatch) return
+    const start = cursor - mentionMatch[2].length - 1
+    const next = `${content.slice(0, start)}@${path} ${content.slice(cursor)}`
+    setContent(next)
+    setMentionDismissed(true)
+    const pos = start + path.length + 2
+    setTimeout(() => {
+      textareaRef.current?.focus()
+      textareaRef.current?.setSelectionRange(pos, pos)
+      setCursor(pos)
+    }, 0)
+    if (attachments.some((a) => a.name === path)) return
+    try {
+      const text = await readWorkspaceFile(activeConversationId, path)
+      const data = `data:text/plain;base64,${btoa(unescape(encodeURIComponent(text)))}`
+      setAttachments((prev) => [...prev, {
+        id: `mention-${Date.now()}-${path}`, name: path, mimeType: 'text/plain', size: text.length, data,
+      }])
+    } catch (err) {
+      toastError('No se pudo adjuntar', typeof err === 'string' ? err : err instanceof Error ? err.message : undefined)
+    }
   }
 
   const handleStop = () => {
@@ -187,6 +180,33 @@ export function Composer() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (mentionOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        const d = e.key === 'ArrowDown' ? 1 : -1
+        setMentionIndex((i) => (i + d + mentionOptions.length) % mentionOptions.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        pickMention(mentionOptions[mentionIndex] ?? mentionOptions[0])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setMentionDismissed(true)
+        return
+      }
+    }
+    // ↑ con la barra vacía: editar el último mensaje enviado.
+    if (e.key === 'ArrowUp' && !content && !isStreaming && activeConversationId) {
+      const lastUser = [...(messages[activeConversationId] ?? [])].reverse().find((m) => m.role === 'user')
+      if (lastUser) {
+        e.preventDefault()
+        useAppStore.getState().setEditingMessage(lastUser.id)
+        return
+      }
+    }
     if (slashOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
@@ -211,14 +231,18 @@ export function Composer() {
     }
   }
 
-  const handleFileSelect = async (files: FileList) => {
+  const handleFileSelect = async (files: FileList | File[]) => {
     const newAttachments: Attachment[] = []
     for (const file of Array.from(files)) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toastError('Archivo demasiado grande', `${file.name} supera los 10 MB`)
+        continue
+      }
       const base64 = await fileToBase64(file)
-      const mimeType = getMimeType(file.name)
+      const mimeType = file.type || getMimeType(file.name)
       newAttachments.push({
         id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        name: file.name,
+        name: file.name || `imagen-pegada.${mimeType.split('/')[1] ?? 'png'}`,
         mimeType,
         size: file.size,
         data: base64,
@@ -228,6 +252,41 @@ export function Composer() {
     setAttachments((prev) => [...prev, ...newAttachments])
     setShowAttachments(true)
     if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const [dragging, setDragging] = useState(false)
+  const dragDepth = useRef(0)
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
+  const dropHandlers = {
+    onDragEnter: (e: React.DragEvent) => {
+      if (!hasFiles(e) || isStreaming) return
+      e.preventDefault()
+      dragDepth.current++
+      setDragging(true)
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!hasFiles(e) || isStreaming) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    },
+    onDragLeave: () => {
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (dragDepth.current === 0) setDragging(false)
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current = 0
+      setDragging(false)
+      if (!isStreaming && e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files)
+    },
+  }
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files)
+    if (files.length === 0) return
+    e.preventDefault()
+    handleFileSelect(files)
   }
 
   const removeAttachment = (id: string) => {
@@ -283,11 +342,48 @@ export function Composer() {
     }
   }
 
-  const textareaClass = 'block w-full bg-transparent resize-none border-0 outline-none focus-visible:outline-none focus-visible:shadow-none text-text placeholder:text-text-muted text-[15px] leading-6 py-2 px-1 font-sans'
+  const textareaClass = 'block w-full bg-transparent resize-none border-0 outline-none focus-visible:outline-none focus-visible:shadow-none text-text placeholder:text-text-muted text-[length:var(--chat-font-size,15px)] leading-6 py-2 px-1 font-sans'
 
   return (
-    <div className="px-4 pb-4 pt-2">
-      <div className="max-w-3xl mx-auto relative">
+    <div className="px-4 pb-4 pt-2" {...dropHandlers}>
+      <div className="mx-auto relative" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
+        {dragging && (
+          <div className="absolute inset-0 -m-2 z-50 rounded-[26px] border-2 border-dashed border-accent bg-accent/10 backdrop-blur-sm flex items-center justify-center gap-2 text-accent font-medium pointer-events-none animate-in">
+            <Upload className="h-5 w-5" /> Suelta para adjuntar
+          </div>
+        )}
+        {/* Archivos del proyecto (@) */}
+        {mentionOpen && (
+          <div
+            className="absolute bottom-full left-0 right-0 mb-2 rounded-xl border border-border bg-surface-elevated shadow-2xl p-1.5 z-40 animate-in"
+            role="listbox"
+            aria-label="Archivos del proyecto"
+          >
+            <div className="px-2.5 py-1.5 text-[11px] uppercase tracking-wider text-text-muted">Archivos del proyecto</div>
+            {mentionOptions.map((path, i) => {
+              const slash = path.lastIndexOf('/')
+              return (
+                <button
+                  key={path}
+                  role="option"
+                  aria-selected={i === mentionIndex}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  onMouseDown={(e) => { e.preventDefault(); pickMention(path) }}
+                  className={cn(
+                    'w-full flex items-center gap-3 px-2.5 py-1.5 rounded-lg text-left transition-colors',
+                    i === mentionIndex ? 'bg-accent/10' : 'hover:bg-surface'
+                  )}
+                >
+                  <AtSign className={cn('h-3.5 w-3.5 flex-shrink-0', i === mentionIndex ? 'text-accent' : 'text-text-muted')} />
+                  <span className="min-w-0 truncate font-mono text-sm">
+                    <span className="text-text">{path.slice(slash + 1)}</span>
+                    {slash > 0 && <span className="text-text-muted text-xs ml-2">{path.slice(0, slash)}</span>}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
         {/* Sugerencias de skills */}
         {slashOpen && (
           <div
@@ -351,7 +447,7 @@ export function Composer() {
             'border-border-input focus-within:border-accent/50 focus-within:shadow-[0_8px_30px_rgb(0_0_0/0.25),0_0_0_3px_rgb(var(--color-accent)/0.12)]'
           )}
         >
-          {beforeFirstPrompt && (
+          {beforeFirstPrompt && !mentionOpen && !slashOpen && !dragging && (
             <RavenMascot className="absolute -top-[23px] right-20 w-7 animate-in" />
           )}
           <Tooltip content="Adjuntar archivo">
@@ -377,11 +473,13 @@ export function Composer() {
             <textarea
               ref={textareaRef}
               value={content}
-              onChange={(e) => setContent(e.target.value)}
+              onChange={(e) => { setContent(e.target.value); setCursor(e.target.selectionStart) }}
+              onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
               onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
               placeholder={
                 isStreaming ? 'Generando respuesta…'
-                  : isCode ? 'Pide un cambio en el proyecto…'
+                  : isCode ? 'Pide un cambio en el proyecto… (@ para mencionar archivos)'
                   : 'Escribe un mensaje…'
               }
               disabled={isStreaming}
@@ -463,21 +561,15 @@ export function Composer() {
             <FolderOpen className="h-3.5 w-3.5 flex-shrink-0" />
             <span className="truncate">{workspace ? folderName(workspace) : 'Elegir proyecto'}</span>
           </button>
-          {provider && (
-            <span className="flex items-center gap-1.5 px-2 py-1">
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-              {provider.name}
-            </span>
-          )}
+          <ModelPicker providerId={provider?.id ?? null} modelId={modelId ?? null} disabled={isStreaming} />
+          <PromptTemplates current={content} disabled={isStreaming} />
           <span className="ml-auto flex items-center gap-2 px-1">
             {isStreaming ? (
               <span className="flex items-center gap-1.5 text-accent">
                 <span className="h-1.5 w-1.5 bg-accent rounded-full animate-pulse" />
                 Generando…
               </span>
-            ) : (
-              modelId && <span className="font-mono truncate max-w-[220px]">{modelId}</span>
-            )}
+            ) : null}
           </span>
           <UsageIndicator conversationId={activeConversationId} providerId={provider?.id} />
         </div>
@@ -488,3 +580,18 @@ export function Composer() {
 
 const MIN_HEIGHT = 40
 const MAX_HEIGHT = 240
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+/** Ordena rutas por parecido: primero el nombre que empieza igual, luego las que lo contienen. */
+function rankFiles(files: string[], query: string): string[] {
+  const q = query.toLowerCase()
+  if (!q) return files.slice(0, 8)
+  const scored: [number, string][] = []
+  for (const f of files) {
+    const lower = f.toLowerCase()
+    const name = lower.slice(lower.lastIndexOf('/') + 1)
+    const score = name.startsWith(q) ? 0 : name.includes(q) ? 1 : lower.includes(q) ? 2 : -1
+    if (score >= 0) scored.push([score * 1000 + f.length, f])
+  }
+  return scored.sort((a, b) => a[0] - b[0]).map(([, f]) => f)
+}

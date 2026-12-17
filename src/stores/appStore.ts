@@ -37,6 +37,10 @@ interface AppState {
   toolApproval: ToolApprovalRequest | null
   /** Llamadas a herramientas que se están ejecutando ahora. */
   runningToolIds: string[]
+  /** Mensaje del usuario que se está editando para reenviarlo. */
+  editingMessageId: string | null
+  /** Conversación que se está imprimiendo (vista de impresión / PDF). */
+  printConversationId: string | null
 
   // MCP
   mcpServers: MCPSERVER[]
@@ -81,6 +85,8 @@ interface AppState {
   setStreaming: (streaming: boolean, messageId?: string) => void
   setToolApproval: (request: ToolApprovalRequest | null) => void
   setToolRunning: (toolCallId: string, running: boolean) => void
+  setEditingMessage: (id: string | null) => void
+  setPrintConversation: (id: string | null) => void
 
   // MCP
   setMCPServers: (servers: MCPSERVER[]) => void
@@ -127,6 +133,9 @@ const defaultSettings: Settings = {
   userColor: '#00d4aa',
   userAbout: '',
   userInstructions: '',
+  chatWidth: 'normal',
+  promptTemplates: [],
+  notifyOnDone: true,
 }
 
 export type AppView = 'chat' | 'code' | 'connectors' | 'skills' | 'settings' | 'onboarding'
@@ -155,6 +164,8 @@ export const useAppStore = create<AppState>()(
       streamingMessageId: null,
       toolApproval: null,
       runningToolIds: [],
+      editingMessageId: null,
+      printConversationId: null,
 
       // MCP
       mcpServers: [],
@@ -252,6 +263,8 @@ export const useAppStore = create<AppState>()(
           ? { isStreaming: true, streamingMessageId: messageId || null }
           : { isStreaming: false, streamingMessageId: null, toolApproval: null, runningToolIds: [] }),
       setToolApproval: (request) => set({ toolApproval: request }),
+      setEditingMessage: (id) => set({ editingMessageId: id }),
+      setPrintConversation: (id) => set({ printConversationId: id }),
       setToolRunning: (toolCallId, running) =>
         set((state) => ({
           runningToolIds: running

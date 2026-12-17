@@ -163,6 +163,43 @@ export async function respondToolApproval(requestId: string, approved: boolean):
   return invoke('respond_tool_approval', { requestId, approved })
 }
 
+export async function setConversationPinned(id: string, pinned: boolean): Promise<void> {
+  return invoke('set_conversation_pinned', { id, pinned })
+}
+
+export async function listWorkspaceFiles(conversationId: string): Promise<string[]> {
+  return invoke('list_workspace_files', { conversationId })
+}
+
+export async function readWorkspaceFile(conversationId: string, path: string): Promise<string> {
+  return invoke('read_workspace_file', { conversationId, path })
+}
+
+/** Guarda texto en un archivo elegido por el usuario. Devuelve la ruta o null si cancela. */
+export async function exportFile(defaultName: string, content: string, extension: string): Promise<string | null> {
+  return invoke('export_file', { defaultName, content, extension })
+}
+
+export async function printWindow(): Promise<void> {
+  return invoke('print_window')
+}
+
+export async function hideQuickWindow(): Promise<void> {
+  return invoke('hide_quick_window')
+}
+
+export async function quickSubmit(text: string): Promise<void> {
+  return invoke('quick_submit', { text })
+}
+
+export async function setConversationModel(id: string, providerId: string, modelId: string): Promise<void> {
+  return invoke('set_conversation_model', { id, providerId, modelId })
+}
+
+export async function revertFileChange(messageId: string, toolCallId: string): Promise<Message> {
+  return invoke('revert_file_change', { messageId, toolCallId })
+}
+
 export async function cancelStream(conversationId: string): Promise<void> {
   return invoke('cancel_stream', { conversationId })
 }
@@ -238,23 +275,6 @@ export async function registerGlobalHotkey(action: string): Promise<void> {
 
 export async function unregisterGlobalHotkey(action: string): Promise<void> {
   return invoke('unregister_global_hotkey', { action })
-}
-
-// File operations
-export async function readFile(path: string): Promise<string> {
-  return invoke('read_file', { path })
-}
-
-export async function writeFile(path: string, content: string): Promise<void> {
-  return invoke('write_file', { path, content })
-}
-
-export async function pickFile(options?: { multiple?: boolean; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string[]> {
-  return invoke('pick_file', { options })
-}
-
-export async function saveFile(content: string, suggestedName: string): Promise<string | null> {
-  return invoke('save_file', { content, suggestedName })
 }
 
 // App info

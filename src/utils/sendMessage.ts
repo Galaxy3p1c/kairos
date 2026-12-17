@@ -1,0 +1,132 @@
+import { useAppStore } from '../stores/appStore'
+import { useToastStore } from '../components/ui/Toast'
+import { queryClient } from '../queryClient'
+import { streamMessage, sendNotification } from './tauri'
+import { startNewConversation } from './newConversation'
+import type { Attachment, ConversationMode } from '../types'
+
+export interface SendOptions {
+  content: string
+  attachments?: Attachment[]
+  /** Editar y reenviar / regenerar desde este mensaje del usuario (se borra él y lo posterior). */
+  replaceFrom?: string
+  /** Crear siempre una conversación nueva (ventana rápida). */
+  forceNew?: boolean
+  mode?: ConversationMode
+  workspace?: string | null
+}
+
+/**
+ * Envía un mensaje y va mostrando la respuesta en streaming.
+ * Lo usan la barra de prompts, editar/regenerar y la ventana rápida.
+ * Devuelve false si no se llegó a enviar (por ejemplo, sin proveedor).
+ */
+export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
+  const state = useAppStore.getState()
+  if (state.isStreaming) return false
+  const content = opts.content.trim()
+  const attachments = opts.attachments ?? []
+  if (!content && attachments.length === 0) return false
+
+  let convId = opts.forceNew ? null : state.activeConversationId
+  if (!convId) {
+    const mode = opts.mode ?? (state.currentView === 'code' ? 'code' : 'chat')
+    const conv = await startNewConversation({ mode, workspace: opts.workspace })
+    if (!conv) return false
+    convId = conv.id
+  }
+  const cid = convId
+
+  const store = useAppStore.getState()
+  // Al editar o regenerar, la conversación se corta en ese mensaje.
+  if (opts.replaceFrom) {
+    const list = store.messages[cid] ?? []
+    const idx = list.findIndex((m) => m.id === opts.replaceFrom)
+    if (idx >= 0) store.setMessages(cid, list.slice(0, idx))
+  }
+  store.setEditingMessage(null)
+
+  const now = Date.now()
+  const tempUserId = `temp-user-${now}`
+  const placeholderId = `streaming-${now}`
+  store.addMessage(cid, { id: tempUserId, conversationId: cid, role: 'user', content, createdAt: now })
+  store.addMessage(cid, { id: placeholderId, conversationId: cid, role: 'assistant', content: '', createdAt: now })
+  store.setStreaming(true, placeholderId)
+
+  const st = () => useAppStore.getState()
+  // Burbuja del asistente que recibe el texto ahora mismo (null entre rondas de herramientas).
+  let current: string | null = placeholderId
+  let text = ''
+  const ensurePlaceholder = () => {
+    if (current) return current
+    current = `streaming-${Date.now()}`
+    text = ''
+    st().addMessage(cid, { id: current, conversationId: cid, role: 'assistant', content: '', createdAt: Date.now() })
+    st().setStreaming(true, current)
+    return current
+  }
+
+  await streamMessage(
+    cid,
+    { content, attachments, replaceFrom: opts.replaceFrom },
+    {
+      onUser: (saved) => st().updateMessage(cid, tempUserId, saved),
+      onChunk: (chunk) => {
+        const id = ensurePlaceholder()
+        text += chunk
+        st().updateMessage(cid, id, { content: text })
+      },
+      onStep: (saved) => {
+        if (current) st().updateMessage(cid, current, saved)
+        else st().addMessage(cid, saved)
+        current = null
+        st().setStreaming(true)
+      },
+      onToolApproval: (req) => {
+        st().setToolApproval({ ...req, conversationId: cid })
+        notifyIfAway('Kairos necesita tu permiso', req.label)
+      },
+      onToolStart: (id) => st().setToolRunning(id, true),
+      onTool: (saved) => {
+        saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
+        st().addMessage(cid, saved)
+        ensurePlaceholder()
+      },
+      onDone: (final) => {
+        if (current) st().updateMessage(cid, current, final)
+        else st().addMessage(cid, final)
+        st().setStreaming(false)
+        queryClient.invalidateQueries({ queryKey: ['conversations'] })
+        queryClient.invalidateQueries({ queryKey: ['usage'] })
+        const title = st().conversations.find((c) => c.id === cid)?.title
+        notifyIfAway(title ? `Kairos respondió · ${title}` : 'Kairos respondió', final.content)
+      },
+      onError: (err) => {
+        if (current) st().removeMessage(cid, current)
+        st().setStreaming(false)
+        if (err !== 'Respuesta detenida') {
+          useToastStore.getState().add({ type: 'error', title: 'No se pudo obtener respuesta', message: err })
+        }
+        queryClient.invalidateQueries({ queryKey: ['conversations'] })
+      },
+    }
+  )
+  return true
+}
+
+/** Notificación del sistema solo si Kairos no está delante (y el usuario no la ha desactivado). */
+function notifyIfAway(title: string, body: string) {
+  if (document.hasFocus() || !useAppStore.getState().settings.notifyOnDone) return
+  const clean = body.replace(/[#*`>_~[\]()]/g, '').replace(/\s+/g, ' ').trim()
+  sendNotification(title, clean.length > 140 ? clean.slice(0, 140) + '…' : clean || 'Respuesta lista').catch(() => {})
+}
+
+/** Vuelve a generar la respuesta a un mensaje del usuario. */
+export function resendFrom(userMessageId: string, content?: string) {
+  const state = useAppStore.getState()
+  const cid = state.activeConversationId
+  if (!cid) return
+  const msg = state.messages[cid]?.find((m) => m.id === userMessageId)
+  if (!msg) return
+  sendChatMessage({ content: content ?? msg.content, replaceFrom: userMessageId })
+}

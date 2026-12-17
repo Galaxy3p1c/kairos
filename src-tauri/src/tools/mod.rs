@@ -4,6 +4,7 @@ pub mod builtin;
 pub mod mcp;
 pub mod skills;
 
+use crate::keyring::KeyringManager;
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::commands::settings::Settings;
-use crate::providers::ToolSpec;
+use crate::providers::{FileChange, ToolSpec};
 use mcp::{McpClient, McpServerConfig};
 
 /// Cuándo pedir permiso al usuario antes de ejecutar una herramienta.
@@ -73,6 +74,8 @@ pub struct ToolSet {
 
 pub struct ToolRegistry {
     pool: SqlitePool,
+    /// Valores de `env` y `headers` de los servidores MCP (tokens): van al llavero, no a SQLite.
+    keyring: Arc<KeyringManager>,
     http: reqwest::Client,
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
     errors: Mutex<HashMap<String, String>>,
@@ -105,17 +108,60 @@ pub fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> McpServerConfig {
 }
 
 impl ToolRegistry {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: SqlitePool, keyring: Arc<KeyringManager>) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("cliente HTTP");
-        Self { pool, http, clients: Mutex::new(HashMap::new()), errors: Mutex::new(HashMap::new()) }
+        Self { pool, keyring, http, clients: Mutex::new(HashMap::new()), errors: Mutex::new(HashMap::new()) }
+    }
+
+    fn secrets_key(id: &str) -> String {
+        format!("mcp:{id}")
+    }
+
+    /// Guarda `env` y `headers` en el llavero (o borra la entrada si están vacíos).
+    pub async fn save_secrets(&self, id: &str, env: &HashMap<String, String>, headers: &HashMap<String, String>) -> Result<()> {
+        let key = Self::secrets_key(id);
+        if env.is_empty() && headers.is_empty() {
+            return self.keyring.delete(&key).await;
+        }
+        let blob = serde_json::to_string(&serde_json::json!({ "env": env, "headers": headers }))?;
+        self.keyring.store(&key, &blob).await
+    }
+
+    pub async fn delete_secrets(&self, id: &str) -> Result<()> {
+        self.keyring.delete(&Self::secrets_key(id)).await
+    }
+
+    /// Completa la configuración con los secretos del llavero. Si la base de datos aún tiene
+    /// valores en texto plano (versiones anteriores), los mueve al llavero y los borra de SQLite.
+    async fn with_secrets(&self, mut cfg: McpServerConfig) -> McpServerConfig {
+        if !cfg.env.is_empty() || !cfg.headers.is_empty() {
+            if self.save_secrets(&cfg.id, &cfg.env, &cfg.headers).await.is_ok() {
+                let _ = sqlx::query("UPDATE mcp_servers SET env_json = '{}', headers_json = '{}' WHERE id = ?")
+                    .bind(&cfg.id)
+                    .execute(&self.pool)
+                    .await;
+            }
+            return cfg;
+        }
+        if let Ok(Some(blob)) = self.keyring.get(&Self::secrets_key(&cfg.id)).await {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&blob) {
+                cfg.env = serde_json::from_value(v["env"].clone()).unwrap_or_default();
+                cfg.headers = serde_json::from_value(v["headers"].clone()).unwrap_or_default();
+            }
+        }
+        cfg
     }
 
     pub async fn load_servers(&self) -> Result<Vec<McpServerConfig>> {
         let rows = sqlx::query("SELECT * FROM mcp_servers ORDER BY created_at").fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(row_to_server).collect())
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(self.with_secrets(row_to_server(row)).await);
+        }
+        Ok(out)
     }
 
     pub async fn get_server(&self, id: &str) -> Result<McpServerConfig> {
@@ -124,7 +170,7 @@ impl ToolRegistry {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| anyhow!("Servidor MCP no encontrado"))?;
-        Ok(row_to_server(&row))
+        Ok(self.with_secrets(row_to_server(&row)).await)
     }
 
     /// Devuelve el cliente conectado, arrancándolo si hace falta.
@@ -216,7 +262,13 @@ impl ToolRegistry {
     }
 
     /// Ejecuta una herramienta y devuelve (salida, es_error). Nunca falla: los errores van como texto.
-    pub async fn execute(&self, route: &ToolRoute, name: &str, input: &Value, settings: &Settings) -> (String, bool) {
+    pub async fn execute(&self, route: &ToolRoute, name: &str, input: &Value, settings: &Settings) -> (String, bool, Option<FileChange>) {
+        if matches!(route, ToolRoute::Builtin) && matches!(name, "write_file" | "edit_file") {
+            return match builtin::file_tool(name, input, &settings.tool_folders) {
+                Ok((out, change)) => (out, false, change),
+                Err(e) => (format!("Error: {e:#}"), true, None),
+            };
+        }
         let result = match route {
             ToolRoute::Builtin => builtin::execute(&self.http, name, input, &settings.tool_folders).await.map(|s| (s, false)),
             ToolRoute::Skill => Err(anyhow!("Las skills se ejecutan aparte")),
@@ -228,8 +280,8 @@ impl ToolRegistry {
             .await,
         };
         match result {
-            Ok((out, is_error)) => (builtin::truncate(out, builtin::MAX_OUTPUT_CHARS), is_error),
-            Err(e) => (format!("Error: {e:#}"), true),
+            Ok((out, is_error)) => (builtin::truncate(out, builtin::MAX_OUTPUT_CHARS), is_error, None),
+            Err(e) => (format!("Error: {e:#}"), true, None),
         }
     }
 }

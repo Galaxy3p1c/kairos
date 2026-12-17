@@ -23,6 +23,9 @@ const MAX_TOOL_ROUNDS: usize = 25;
 pub struct SendMessagePayload {
     pub content: String,
     pub attachments: Option<Vec<AttachmentPayload>>,
+    /// Editar y reenviar / regenerar: se borra este mensaje y todos los posteriores antes de enviar.
+    #[serde(default)]
+    pub replace_from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +93,18 @@ async fn prepare(
     let title: Option<String> = conv.get("title");
     let mode: String = conv.get::<Option<String>, _>("mode").unwrap_or_else(|| "chat".into());
     let workspace: Option<String> = conv.get("workspace");
+
+    if let Some(from) = &message.replace_from {
+        sqlx::query(
+            "DELETE FROM messages WHERE conversation_id = ?1
+             AND rowid >= (SELECT rowid FROM messages WHERE id = ?2 AND conversation_id = ?1)",
+        )
+        .bind(conversation_id)
+        .bind(from)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     let user_msg = insert_message(state, conversation_id, "user", &message.content, None, None, None).await?;
 
@@ -285,10 +300,77 @@ async fn finish(state: &AppState, conversation_id: &str, set_title: Option<Strin
     Ok(())
 }
 
+#[derive(Serialize, Clone)]
+struct TitleEvent {
+    id: String,
+    title: String,
+}
+
+/// Pide al modelo un título breve y lo guarda si el usuario no lo ha cambiado mientras tanto.
+fn spawn_title(
+    app: AppHandle,
+    conversation_id: String,
+    provider_id: String,
+    model: String,
+    question: String,
+    answer: String,
+    fallback: String,
+) {
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager;
+        let state = app.state::<Arc<AppState>>();
+        let Ok(provider) = state.providers.get_provider(&provider_id).await else { return };
+        let excerpt = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+        let request = ChatRequest {
+            model,
+            system: Some(
+                "Escribe un título breve (de 2 a 6 palabras) para esta conversación, en el mismo idioma que el usuario. \
+                 Responde solo con el título: sin comillas, sin punto final y sin emojis."
+                    .into(),
+            ),
+            messages: vec![ChatMessage::text(
+                Role::User,
+                format!("Usuario: {}\n\nAsistente: {}", excerpt(&question, 1500), excerpt(&answer, 1500)),
+            )],
+            max_tokens: 300,
+            temperature: None,
+            tools: vec![],
+        };
+        let Ok(result) = provider.stream_chat(request, &mut |_| {}).await else { return };
+        let Some(title) = clean_title(&result.content) else { return };
+        let updated = sqlx::query("UPDATE conversations SET title = ? WHERE id = ? AND title = ?")
+            .bind(&title)
+            .bind(&conversation_id)
+            .bind(&fallback)
+            .execute(state.db.pool())
+            .await
+            .map(|r| r.rows_affected() > 0)
+            .unwrap_or(false);
+        if updated {
+            let _ = app.emit("conversation-title", TitleEvent { id: conversation_id, title });
+        }
+    });
+}
+
+fn clean_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_start_matches(|c| c == '#' || c == '*').trim();
+    let line = line.strip_prefix("Título:").or_else(|| line.strip_prefix("Title:")).unwrap_or(line).trim();
+    let t = line.trim_matches(|c: char| matches!(c, '"' | '\'' | '«' | '»' | '“' | '”' | '*' | '.' | '`')).trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut out: String = t.chars().take(60).collect();
+    if t.chars().count() > 60 {
+        out.push('…');
+    }
+    Some(out)
+}
+
 /// Instrucciones del modo Kairos Code.
 const CODE_PROMPT: &str = "Eres Kairos Code, un agente de programación que trabaja directamente en el proyecto del usuario. \
 Antes de cambiar nada, explora el proyecto (list_directory, read_file, run_command con git status, ls, rg…) para entender cómo está hecho. \
-Haz cambios pequeños y concretos con write_file (escribe el archivo completo), respeta el estilo existente y verifica tu trabajo \
+Haz cambios pequeños y concretos: usa edit_file para modificar archivos existentes y write_file solo para archivos nuevos; respeta el estilo existente y verifica tu trabajo \
 ejecutando las pruebas, el compilador o el linter del proyecto. No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) \
 sin que el usuario lo pida expresamente. Al terminar, resume qué cambiaste y cómo lo comprobaste.";
 
@@ -313,9 +395,10 @@ fn profile_note(settings: &Settings) -> Option<String> {
 
 fn tools_system_note(settings: &Settings, tools: &ToolSet) -> String {
     let mut note = format!(
-        "Fecha y hora actual: {}. Sistema: macOS. Tienes herramientas disponibles; úsalas cuando ayuden a responder mejor \
+        "Fecha y hora actual: {}. Sistema: {}. Tienes herramientas disponibles; úsalas cuando ayuden a responder mejor \
          (por ejemplo, busca en la web para datos actuales) y explica brevemente lo que haces.",
-        chrono::Local::now().format("%Y-%m-%d %H:%M")
+        chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", "linux" => "Linux", other => other }
     );
     if tools.routes.contains_key("read_file") {
         if settings.tool_folders.is_empty() {
@@ -337,6 +420,7 @@ fn tool_label(tools: &ToolSet, name: &str) -> String {
             "list_directory" => "Listar carpeta".into(),
             "read_file" => "Leer archivo".into(),
             "write_file" => "Escribir archivo".into(),
+            "edit_file" => "Editar archivo".into(),
             "run_command" => "Ejecutar comando".into(),
             other => other.into(),
         },
@@ -379,12 +463,17 @@ pub async fn stream_message(
     state.cancels.lock().await.insert(conversation_id.clone(), cancel.clone());
 
     let set_title = prepared.set_title.clone();
+    let title_job = (prepared.provider_id.clone(), prepared.request.model.clone());
     let outcome = run_turn(&state, &conversation_id, prepared, &emit, &cancel).await;
     state.cancels.lock().await.remove(&conversation_id);
 
     match outcome {
         Ok(msg) => {
-            finish(&state, &conversation_id, set_title).await?;
+            finish(&state, &conversation_id, set_title.clone()).await?;
+            // Primera respuesta: el modelo propone un título corto (en segundo plano).
+            if let Some(fallback) = set_title {
+                spawn_title(app.clone(), conversation_id.clone(), title_job.0, title_job.1, message.content.clone(), msg.content.clone(), fallback);
+            }
             emit(StreamEvent::Done { message: msg });
         }
         Err(error) => {
@@ -504,6 +593,7 @@ async fn run_turn(
                     name: call.name.clone(),
                     content: format!("Error: la herramienta «{}» no existe", call.name),
                     is_error: true,
+                    change: None,
                 });
                 continue;
             };
@@ -538,15 +628,16 @@ async fn run_turn(
                     name: call.name.clone(),
                     content: "El usuario no permitió usar esta herramienta. No lo intentes de nuevo salvo que te lo pida.".into(),
                     is_error: true,
+                    change: None,
                 });
                 continue;
             }
 
             emit(StreamEvent::ToolStart { tool_call_id: call.id.clone() });
-            let (content, is_error) = if matches!(route, ToolRoute::Skill) {
+            let (content, is_error, change) = if matches!(route, ToolRoute::Skill) {
                 match skills::execute(&skill_list, &call.name, &call.input) {
-                    Ok(out) => (out, false),
-                    Err(e) => (format!("Error: {e:#}"), true),
+                    Ok(out) => (out, false, None),
+                    Err(e) => (format!("Error: {e:#}"), true, None),
                 }
             } else {
                 tokio::select! {
@@ -554,7 +645,7 @@ async fn run_turn(
                     _ = cancel.notified() => return Err("Respuesta detenida".into()),
                 }
             };
-            results.push(ToolResult { tool_call_id: call.id.clone(), name: call.name.clone(), content, is_error });
+            results.push(ToolResult { tool_call_id: call.id.clone(), name: call.name.clone(), content, is_error, change });
         }
 
         let tool_msg = insert_message(state, conversation_id, "tool", "", None, None, Some(&results)).await?;
@@ -595,8 +686,57 @@ pub async fn cancel_stream(state: State<'_, Arc<AppState>>, conversation_id: Str
     Ok(())
 }
 
+/// Deshace el cambio de archivo de un paso (write_file / edit_file) y lo marca en el historial,
+/// para que el modelo sepa en los siguientes turnos que el archivo volvió a su estado anterior.
+#[tauri::command]
+pub async fn revert_file_change(
+    state: State<'_, Arc<AppState>>,
+    message_id: String,
+    tool_call_id: String,
+) -> Result<Message, String> {
+    let json: Option<String> = sqlx::query_scalar("SELECT tool_results_json FROM messages WHERE id = ?")
+        .bind(&message_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let mut results: Vec<ToolResult> =
+        json.and_then(|j| serde_json::from_str(&j).ok()).ok_or("No se encontró el paso")?;
+    let result = results
+        .iter_mut()
+        .find(|r| r.tool_call_id == tool_call_id)
+        .ok_or("No se encontró el resultado de la herramienta")?;
+    let change = result.change.as_mut().ok_or("Este paso no tiene cambios que deshacer")?;
+    if change.reverted {
+        return Err("Este cambio ya se deshizo".into());
+    }
+    crate::tools::builtin::revert_change(change).map_err(|e| e.to_string())?;
+    change.reverted = true;
+    result.content.push_str("\n\n[El usuario deshizo este cambio: el archivo volvió a su estado anterior.]");
+
+    sqlx::query("UPDATE messages SET tool_results_json = ? WHERE id = ?")
+        .bind(serde_json::to_string(&results).map_err(|e| e.to_string())?)
+        .bind(&message_id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?;
+    let row = sqlx::query(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?"))
+        .bind(&message_id)
+        .fetch_one(state.db.pool())
+        .await
+        .map_err(|e| e.to_string())?;
+    row_to_message(&row).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cleans_generated_titles() {
+        assert_eq!(super::clean_title("\n\"Receta de pan casero.\"\n").as_deref(), Some("Receta de pan casero"));
+        assert_eq!(super::clean_title("**Título:** Viaje a Japón").as_deref(), Some("Viaje a Japón"));
+        assert_eq!(super::clean_title("   "), None);
+    }
+
     use super::*;
 
     fn msg(role: &str, content: &str, calls: Option<Vec<&str>>, results: Option<Vec<&str>>) -> Message {
@@ -613,7 +753,7 @@ mod tests {
             }),
             tool_results: results.map(|ids| {
                 ids.into_iter()
-                    .map(|id| ToolResult { tool_call_id: id.into(), name: "t".into(), content: "ok".into(), is_error: false })
+                    .map(|id| ToolResult { tool_call_id: id.into(), name: "t".into(), content: "ok".into(), is_error: false, change: None })
                     .collect()
             }),
             created_at: 0,

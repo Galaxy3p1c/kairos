@@ -19,6 +19,9 @@ import {
 } from '../utils/tauri'
 
 /** Hook para configuración de la app */
+/** Ancho máximo del chat según el ajuste. */
+export const CHAT_WIDTHS: Record<string, string> = { narrow: '40rem', normal: '48rem', wide: '72rem' }
+
 export function useSettings() {
   const { settings, setSettings, updateSettings: updateSettingsStore } = useAppStore()
   const queryClient = useQueryClient()
@@ -44,6 +47,10 @@ export function useSettings() {
       } else {
         document.documentElement.setAttribute('data-theme', theme)
       }
+      // Tamaño de letra y ancho del chat
+      const root = document.documentElement.style
+      root.setProperty('--chat-font-size', `${query.data.fontSize || 15}px`)
+      root.setProperty('--chat-max-width', CHAT_WIDTHS[query.data.chatWidth] ?? CHAT_WIDTHS.normal)
       // Aplicar color de acento
       document.documentElement.style.setProperty('--color-accent', hexToChannels(query.data.accentColor))
       // Calcular hover color (más claro)

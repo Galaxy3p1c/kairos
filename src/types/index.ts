@@ -73,6 +73,8 @@ export interface Conversation {
   mode?: ConversationMode
   /** Carpeta del proyecto. */
   workspace?: string | null
+  /** Fijada arriba de la lista. */
+  pinned?: boolean
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -112,23 +114,47 @@ export interface ToolCall {
   input: Record<string, unknown>
 }
 
+export interface FileChange {
+  path: string
+  /** null si el archivo no existía. */
+  before: string | null
+  after: string
+  reverted?: boolean
+}
+
 export interface ToolResult {
   toolCallId: string
   name: string
   content: string
   isError?: boolean
+  /** Cambio de archivo (write_file / edit_file): diff y deshacer. */
+  change?: FileChange | null
+  /** Solo en el cliente: mensaje «tool» que contiene este resultado. */
+  messageId?: string
 }
 
 export interface TokenUsage {
   input: number
   output: number
   total: number
+  /** Tokens de entrada leídos de la caché de prompts (Anthropic). */
+  cacheRead?: number
+  cacheWrite?: number
 }
 
 export interface SendMessage {
   content: string
   attachments?: Attachment[]
+  /** Editar y reenviar / regenerar: borra este mensaje y los posteriores antes de enviar. */
+  replaceFrom?: string
 }
+
+export interface PromptTemplate {
+  name: string
+  text: string
+}
+
+export type ChatWidth = 'narrow' | 'normal' | 'wide'
 
 export interface Attachment {
   id: string
@@ -220,6 +246,9 @@ export interface Settings {
   userColor: string
   userAbout: string
   userInstructions: string
+  chatWidth: ChatWidth
+  promptTemplates: PromptTemplate[]
+  notifyOnDone: boolean
 }
 
 export interface SettingsUpdate {
@@ -244,6 +273,9 @@ export interface SettingsUpdate {
   userColor?: string
   userAbout?: string
   userInstructions?: string
+  chatWidth?: ChatWidth
+  promptTemplates?: PromptTemplate[]
+  notifyOnDone?: boolean
 }
 
 export interface TestConnectionResult {
