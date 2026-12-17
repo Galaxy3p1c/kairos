@@ -209,13 +209,14 @@ export function Onboarding() {
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-text mb-2">API Key</label>
+                <label className="block text-sm font-medium text-text mb-2">
+                  API Key {!config.requiresApiKey && '(opcional)'}
+                </label>
                 <Input
                   type="password"
                   value={apiKey}
                   onChange={(e) => { setApiKey(e.target.value); setKeyValid(false) }}
-                  placeholder={config.requiresApiKey ? 'sk-...' : providerType === 'ollama' ? 'No requerido para Ollama' : 'Opcional'}
-                  disabled={providerType === 'ollama'}
+                  placeholder={config.requiresApiKey ? 'sk-...' : providerType === 'ollama' ? 'Solo si tu servidor de Ollama la pide' : 'La de tu servidor, si la pide'}
                   leftIcon={<Key className="h-4 w-4" />}
                 />
                 {config.requiresApiKey && !apiKey && (

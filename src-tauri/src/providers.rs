@@ -1301,6 +1301,32 @@ mod tests {
         assert_eq!(r.tool_calls[1].name, "web_search");
     }
 
+    /// Custom y Ollama aceptan API key opcional: si la hay, se envía como Bearer; si no, no.
+    #[tokio::test]
+    async fn custom_sends_optional_api_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn headers_for(key: Option<&str>, kind: ProviderType) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap();
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{}", body.len(), body);
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+            let p = manager().build(kind, key.map(Into::into), Some(&url)).unwrap();
+            let _ = p.stream_chat(request(), &mut |_| {}).await;
+            rx.await.unwrap()
+        }
+        assert!(headers_for(Some("sk-local"), ProviderType::Custom).await.contains("authorization: bearer sk-local"));
+        assert!(!headers_for(None, ProviderType::Custom).await.contains("authorization:"));
+        assert!(headers_for(Some("k2"), ProviderType::Ollama).await.contains("authorization: bearer k2"));
+    }
+
     #[tokio::test]
     async fn google_tool_calls() {
         let url = mock_sse_server(concat!(

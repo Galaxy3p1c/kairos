@@ -47,6 +47,25 @@ export function SettingsPage() {
   useEffect(() => setActiveTab(settingsTab), [settingsTab])
   const [showAddProvider, setShowAddProvider] = useState(false)
   const [editingProvider, setEditingProvider] = useState<string | null>(null)
+  const [editForm, setEditForm] = useState({ name: '', apiKey: '', baseUrl: '' })
+  const startEditing = (p: { id: string; name: string; baseUrl?: string }) => {
+    setEditForm({ name: p.name, apiKey: '', baseUrl: p.baseUrl ?? '' })
+    setEditingProvider(p.id)
+  }
+  const saveEditing = async (id: string, type: ProviderType) => {
+    if (!editForm.name.trim()) return error('Nombre requerido')
+    if (type === 'custom' && !editForm.baseUrl.trim()) return error('Base URL requerida')
+    try {
+      await updateProvider({
+        id,
+        updates: { name: editForm.name.trim(), baseUrl: editForm.baseUrl.trim(), ...(editForm.apiKey.trim() ? { apiKey: editForm.apiKey.trim() } : {}) },
+      })
+      success('Proveedor actualizado', editForm.name)
+      setEditingProvider(null)
+    } catch (err) {
+      error('No se pudo guardar', err instanceof Error ? err.message : String(err))
+    }
+  }
   const [newProviderForm, setNewProviderForm] = useState({
     type: 'anthropic' as ProviderType,
     name: '',
@@ -60,6 +79,10 @@ export function SettingsPage() {
     }
     if (PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey && !newProviderForm.apiKey.trim()) {
       error('API Key requerida')
+      return
+    }
+    if (newProviderForm.type === 'custom' && !newProviderForm.baseUrl.trim()) {
+      error('Base URL requerida', 'Por ejemplo: https://mi-servidor.com/v1')
       return
     }
 
@@ -386,8 +409,8 @@ export function SettingsPage() {
           {providers.map((provider) => {
             const config = PROVIDER_CONFIGS[provider.type]
             return (
+              <div key={provider.id}>
               <div
-                key={provider.id}
                 className={cn(
                   'p-4 rounded-lg border transition-all flex items-center gap-4',
                   editingProvider === provider.id ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/50'
@@ -419,7 +442,7 @@ export function SettingsPage() {
                     <Button variant="ghost" size="icon" onClick={() => handleTestProvider(provider.id)} title="Probar conexión">
                       <RefreshCw className="h-4 w-4" />
                     </Button>
-                    <Button variant="ghost" size="icon" onClick={() => setEditingProvider(provider.id)} title="Editar">
+                    <Button variant="ghost" size="icon" onClick={() => startEditing(provider)} title="Editar">
                       <Edit2 className="h-4 w-4" />
                     </Button>
                     <Button variant="ghost" size="icon" onClick={() => handleDeleteProvider(provider.id)} title="Eliminar" className="text-danger hover:text-danger">
@@ -427,6 +450,34 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 )}
+              </div>
+              {editingProvider === provider.id && (
+                <div className="mt-2 p-4 rounded-lg border border-border bg-surface space-y-3 animate-in">
+                  <Input
+                    label="Nombre"
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  />
+                  <Input
+                    label={config.requiresApiKey ? 'API Key' : 'API Key (opcional)'}
+                    type="password"
+                    value={editForm.apiKey}
+                    onChange={(e) => setEditForm({ ...editForm, apiKey: e.target.value })}
+                    placeholder="Déjala vacía para mantener la que tienes"
+                    autoComplete="off"
+                  />
+                  <Input
+                    label={provider.type === 'custom' ? 'Base URL' : 'Base URL (opcional)'}
+                    value={editForm.baseUrl}
+                    onChange={(e) => setEditForm({ ...editForm, baseUrl: e.target.value })}
+                    placeholder={config.defaultBaseUrl || 'https://mi-servidor.com/v1'}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => setEditingProvider(null)}>Cancelar</Button>
+                    <Button size="sm" onClick={() => saveEditing(provider.id, provider.type)}>Guardar</Button>
+                  </div>
+                </div>
+              )}
               </div>
             )
           })}
@@ -558,22 +609,21 @@ export function SettingsPage() {
             label="Nombre"
             value={newProviderForm.name}
             onChange={(e) => setNewProviderForm({ ...newProviderForm, name: e.target.value })}
-            placeholder="Mi Anthropic"
+            placeholder={`Mi ${PROVIDER_CONFIGS[newProviderForm.type].name.replace(/ \(.*\)$/, '')}`}
           />
-          {PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey && (
-            <Input
-              label="API Key"
-              type="password"
-              value={newProviderForm.apiKey}
-              onChange={(e) => setNewProviderForm({ ...newProviderForm, apiKey: e.target.value })}
-              placeholder="sk-..."
-            />
-          )}
           <Input
-            label="Base URL (opcional)"
+            label={PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey ? 'API Key' : 'API Key (opcional)'}
+            type="password"
+            value={newProviderForm.apiKey}
+            onChange={(e) => setNewProviderForm({ ...newProviderForm, apiKey: e.target.value })}
+            placeholder={PROVIDER_CONFIGS[newProviderForm.type].requiresApiKey ? 'sk-...' : 'La de tu servidor, si la pide'}
+            autoComplete="off"
+          />
+          <Input
+            label={newProviderForm.type === 'custom' ? 'Base URL' : 'Base URL (opcional)'}
             value={newProviderForm.baseUrl}
             onChange={(e) => setNewProviderForm({ ...newProviderForm, baseUrl: e.target.value })}
-            placeholder={PROVIDER_CONFIGS[newProviderForm.type].defaultBaseUrl}
+            placeholder={PROVIDER_CONFIGS[newProviderForm.type].defaultBaseUrl || 'https://mi-servidor.com/v1'}
           />
           <div className="flex justify-end gap-2 pt-4">
             <Button variant="secondary" onClick={() => setShowAddProvider(false)}>Cancelar</Button>
