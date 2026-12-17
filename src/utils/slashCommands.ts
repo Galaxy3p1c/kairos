@@ -132,14 +132,44 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       const c = await conversationContext(activeId()!)
       const pct = c.window ? Math.round((c.used / c.window) * 100) : 0
       toast('info', `Contexto: ${fmt(c.used)} de ${fmt(c.window)} tokens (${pct} %)`,
-        `${c.model} · autocompact ${c.autoCompact ? `al ${Math.round(c.autocompactAt * 100)} %` : 'desactivado'}` +
+        `${c.model}${c.limit && c.limit < c.modelWindow ? ` · límite ${fmt(c.limit)} de ${fmt(c.modelWindow)}` : ''}` +
+        ` · autocompact ${c.autoCompact ? `al ${Math.round(c.autocompactAt * 100)} %` : 'desactivado'}` +
         (c.memoryFile ? ` · usando ${c.memoryFile}` : ''))
     } },
   { name: 'autocompact', aliases: ['autocompactar'], description: 'Compactar solo al llenarse el contexto', icon: Archive,
-    args: [{ value: 'si', label: 'Activar (al 80 % del contexto)' }, { value: 'no', label: 'Desactivar' }],
+    args: [
+      { value: 'si', label: 'Activar' },
+      { value: 'no', label: 'Desactivar' },
+      { value: '60', label: 'Compactar al 60 % del contexto' },
+      { value: '70', label: 'Compactar al 70 %' },
+      { value: '80', label: 'Compactar al 80 % (por defecto)' },
+      { value: '90', label: 'Compactar al 90 %' },
+    ],
     run: (arg) => {
+      const n = Number(arg.replace('%', ''))
+      if (arg && Number.isFinite(n)) {
+        if (n < 50 || n > 95) return toast('info', 'Elige un porcentaje entre 50 y 95')
+        return setSetting({ autoCompact: true, autocompactPercent: Math.round(n) }, `Autocompact al ${Math.round(n)} %`)
+      }
       const on = ['si', 'sí', 'on', 'true'].includes(arg) ? true : ['no', 'off', 'false'].includes(arg) ? false : null
-      return on === null ? toast('info', 'Escribe si o no') : setSetting({ autoCompact: on }, on ? 'Autocompact activado' : 'Autocompact desactivado')
+      return on === null ? toast('info', 'Escribe si, no o un porcentaje') : setSetting({ autoCompact: on }, on ? 'Autocompact activado' : 'Autocompact desactivado')
+    } },
+  { name: 'limite', aliases: ['context-limit', 'limite-contexto', 'límite'], description: 'Hasta cuánto contexto puede usar cada conversación', icon: Gauge,
+    args: [
+      { value: 'max', label: 'Todo el del modelo' },
+      { value: '32k', label: '32k tokens' },
+      { value: '64k', label: '64k tokens' },
+      { value: '100k', label: '100k tokens' },
+      { value: '200k', label: '200k tokens' },
+      { value: '500k', label: '500k tokens' },
+    ],
+    run: (arg) => {
+      if (['max', 'todo', 'sin', '0'].includes(arg)) return setSetting({ contextLimit: 0 }, 'Sin límite: todo el contexto del modelo')
+      const m = /^(\d+(?:[.,]\d+)?)\s*(k|m)?$/.exec(arg)
+      if (!m) return toast('info', 'Escribe un tamaño', 'Por ejemplo: /limite 64k o /limite max')
+      const n = Math.round(parseFloat(m[1].replace(',', '.')) * (m[2] === 'm' ? 1_000_000 : m[2] === 'k' ? 1000 : 1))
+      if (n < 4000) return toast('info', 'Mínimo 4k tokens')
+      return setSetting({ contextLimit: n }, `Límite de contexto: ${fmt(n)} tokens`)
     } },
   { name: 'cost', aliases: ['uso', 'usage', 'coste'], description: 'Tokens gastados y saldo de tu cuenta', icon: Gauge,
     run: () => emit('kairos:open-usage') },

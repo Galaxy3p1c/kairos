@@ -251,6 +251,10 @@ export interface Settings {
   notifyOnDone: boolean
   autoCompact: boolean
   responseStyle: ResponseStyle
+  /** Tope de contexto en tokens (0 = todo el del modelo). */
+  contextLimit: number
+  /** Porcentaje del contexto al que se compacta solo. */
+  autocompactPercent: number
 }
 
 export type ResponseStyle = 'normal' | 'conciso' | 'explicativo' | 'formal'
@@ -261,6 +265,8 @@ export interface ContextInfo {
   model: string
   autoCompact: boolean
   autocompactAt: number
+  limit: number
+  modelWindow: number
   memoryFile?: string | null
 }
 
@@ -291,6 +297,8 @@ export interface SettingsUpdate {
   notifyOnDone?: boolean
   autoCompact?: boolean
   responseStyle?: ResponseStyle
+  contextLimit?: number
+  autocompactPercent?: number
 }
 
 export interface TestConnectionResult {

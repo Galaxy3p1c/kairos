@@ -441,11 +441,20 @@ pub fn context_window(model: &str) -> u64 {
     }
 }
 
-/// Se compacta solo al llegar a este porcentaje del contexto.
-pub const AUTOCOMPACT_AT: f64 = 0.8;
+/// Contexto que se usa de verdad: el del modelo, recortado al tope que ponga el usuario.
+pub fn effective_window(model: &str, limit: u64) -> u64 {
+    let full = context_window(model);
+    if limit > 0 { limit.min(full) } else { full }
+}
 
-/// Datos del contexto de una conversación: tokens de la última petición y tamaño del modelo.
+/// Fracción del contexto a la que se compacta (ajuste entre 50 % y 95 %).
+pub fn autocompact_fraction(percent: u32) -> f64 {
+    percent.clamp(50, 95) as f64 / 100.0
+}
+
+/// Datos del contexto de una conversación: tokens de la última petición y contexto disponible.
 pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<(u64, u64, String), String> {
+    let limit = settings::load(state).await.map(|s| s.context_limit).unwrap_or(0);
     let model: String = sqlx::query_scalar("SELECT model_id FROM conversations WHERE id = ?")
         .bind(conversation_id)
         .fetch_optional(state.db.pool())
@@ -464,15 +473,16 @@ pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<(u
         .and_then(|t| serde_json::from_str::<crate::providers::TokenUsage>(&t).ok())
         .map(|u| u.input + u.output)
         .unwrap_or(0);
-    Ok((used, context_window(&model), model))
+    Ok((used, effective_window(&model, limit), model))
 }
 
 async fn needs_autocompact(state: &AppState, conversation_id: &str) -> bool {
-    if !settings::load(state).await.map(|s| s.auto_compact).unwrap_or(true) {
+    let Ok(s) = settings::load(state).await else { return false };
+    if !s.auto_compact {
         return false;
     }
     match context_usage(state, conversation_id).await {
-        Ok((used, window, _)) => used as f64 >= window as f64 * AUTOCOMPACT_AT,
+        Ok((used, window, _)) => used as f64 >= window as f64 * autocompact_fraction(s.autocompact_percent),
         Err(_) => false,
     }
 }
@@ -594,6 +604,9 @@ pub struct ContextInfo {
     pub model: String,
     pub auto_compact: bool,
     pub autocompact_at: f64,
+    /// Tope puesto por el usuario (0 = sin tope) y contexto completo del modelo.
+    pub limit: u64,
+    pub model_window: u64,
     /// Archivo de instrucciones del proyecto que se está usando (KAIROS.md, CLAUDE.md…).
     pub memory_file: Option<String>,
 }
@@ -643,8 +656,17 @@ pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_
         .map_err(|e| e.to_string())?
         .flatten();
     let memory_file = ws.and_then(|w| project_memory(std::path::Path::new(&w)).map(|(f, _)| f.to_string()));
-    let auto_compact = settings::load(&state).await.map(|s| s.auto_compact).unwrap_or(true);
-    Ok(ContextInfo { used, window, model, auto_compact, autocompact_at: AUTOCOMPACT_AT, memory_file })
+    let s = settings::load(&state).await.unwrap_or_default();
+    Ok(ContextInfo {
+        used,
+        window,
+        model_window: context_window(&model),
+        model,
+        auto_compact: s.auto_compact,
+        autocompact_at: autocompact_fraction(s.autocompact_percent),
+        limit: s.context_limit,
+        memory_file,
+    })
 }
 
 fn profile_note(settings: &Settings) -> Option<String> {
@@ -1079,6 +1101,12 @@ mod tests {
         assert!(context_window("claude-sonnet-5-5") >= 200_000);
         assert!(context_window("gemini-2.5-pro") >= 1_000_000);
         assert!(style_note("conciso").is_some() && style_note("normal").is_none());
+        assert_eq!(effective_window("claude-sonnet-5-5", 0), 200_000);
+        assert_eq!(effective_window("claude-sonnet-5-5", 50_000), 50_000);
+        assert_eq!(effective_window("claude-sonnet-5-5", 900_000), 200_000, "no pasa del máximo del modelo");
+        assert_eq!(autocompact_fraction(80), 0.8);
+        assert_eq!(autocompact_fraction(10), 0.5);
+        assert_eq!(autocompact_fraction(100), 0.95);
     }
 
     #[tokio::test]

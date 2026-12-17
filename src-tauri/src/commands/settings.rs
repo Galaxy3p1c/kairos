@@ -48,6 +48,10 @@ pub struct Settings {
     pub auto_compact: bool,
     /// Estilo de respuesta: "normal", "conciso", "explicativo" o "formal".
     pub response_style: String,
+    /// Tope de contexto en tokens (0 = todo el que admita el modelo).
+    pub context_limit: u64,
+    /// Porcentaje del contexto al que se compacta solo (50–95).
+    pub autocompact_percent: u32,
 }
 
 impl Default for Settings {
@@ -79,11 +83,15 @@ impl Default for Settings {
             notify_on_done: true,
             auto_compact: true,
             response_style: "normal".into(),
+            context_limit: 0,
+            autocompact_percent: 80,
         }
     }
 }
 
-const KEYS: [&str; 26] = [
+const KEYS: [&str; 28] = [
+    "contextLimit",
+    "autocompactPercent",
     "autoCompact",
     "responseStyle",
     "chatWidth",

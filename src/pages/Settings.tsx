@@ -14,6 +14,17 @@ import { ToolsSettings } from './settings/ToolsSettings'
 import { ProfileSettings } from './settings/ProfileSettings'
 import { UserRound } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
+
+/** Topes de contexto que puede elegir el usuario (0 = todo el del modelo). */
+export const CONTEXT_LIMITS = [
+  { value: 0, label: 'Todo el del modelo' },
+  { value: 16000, label: '16k tokens' },
+  { value: 32000, label: '32k tokens' },
+  { value: 64000, label: '64k tokens' },
+  { value: 100000, label: '100k tokens' },
+  { value: 200000, label: '200k tokens' },
+  { value: 500000, label: '500k tokens' },
+]
 import { PROVIDER_CONFIGS, type ProviderType } from '@/types'
 
 const tabs = [
@@ -134,12 +145,45 @@ export function SettingsPage() {
           <div className="flex items-center justify-between">
             <div>
               <p className="font-medium text-text">Compactar automáticamente</p>
-              <p className="text-sm text-text-muted">Al llegar al 80 % del contexto, Kairos resume lo anterior y sigue (como /compact)</p>
+              <p className="text-sm text-text-muted">Al llegar al {settings.autocompactPercent ?? 80} % del contexto, Kairos resume lo anterior y sigue (como /compact)</p>
             </div>
             <Switch
               checked={settings.autoCompact ?? true}
               onChange={(checked) => updateSettings({ autoCompact: checked })}
             />
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-medium text-text">Límite de contexto</p>
+              <p className="text-sm text-text-muted">Cuánto historial puede ocupar cada conversación. Menos contexto gasta menos tokens; nunca pasa del máximo del modelo</p>
+            </div>
+            <select
+              value={settings.contextLimit ?? 0}
+              onChange={(e) => updateSettings({ contextLimit: Number(e.target.value) })}
+              className="rounded-lg border border-border-input bg-surface px-3 py-1.5 text-sm text-text"
+            >
+              {CONTEXT_LIMITS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-medium text-text">Compactar al llegar al</p>
+              <p className="text-sm text-text-muted">Porcentaje de ese límite en el que Kairos resume la conversación</p>
+            </div>
+            <div className="flex items-center gap-3 flex-shrink-0">
+              <input
+                type="range"
+                min={50}
+                max={95}
+                step={5}
+                value={settings.autocompactPercent ?? 80}
+                disabled={!(settings.autoCompact ?? true)}
+                onChange={(e) => updateSettings({ autocompactPercent: Number(e.target.value) })}
+                className="w-32 accent-accent disabled:opacity-40"
+                aria-label="Porcentaje para compactar"
+              />
+              <span className="w-10 text-right text-sm tabular-nums text-text">{settings.autocompactPercent ?? 80} %</span>
+            </div>
           </div>
           <div className="flex items-center justify-between gap-4">
             <div>

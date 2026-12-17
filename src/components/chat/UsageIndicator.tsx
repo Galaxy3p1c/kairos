@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Gauge, X, Info, ExternalLink } from 'lucide-react'
 import { cn } from '../../utils/helpers'
-import { getUsage, getProviderCredits, openExternal } from '../../utils/tauri'
+import { getUsage, getProviderCredits, openExternal, conversationContext } from '../../utils/tauri'
 import { useSettings } from '../../hooks'
+import { useAppStore } from '../../stores/appStore'
 import type { Limit, ProviderUsage } from '../../types'
 
 /** 12 345 → «12,3 k» */
@@ -140,6 +141,11 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
     queryFn: () => getUsage(conversationId),
     refetchInterval: open ? 15_000 : 60_000,
   })
+  const { data: ctx } = useQuery({
+    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autoCompact],
+    queryFn: () => conversationContext(conversationId!),
+    enabled: open && !!conversationId,
+  })
   const [limitInput, setLimitInput] = useState('')
   useEffect(() => {
     setLimitInput(settings.monthlyTokenLimit ? String(settings.monthlyTokenLimit) : '')
@@ -270,13 +276,34 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="rounded-lg bg-surface px-3 py-2">
                   <div className="text-text-muted">Contexto actual</div>
-                  <div className="text-text font-medium">{formatTokens(data.conversation.contextTokens)}</div>
+                  <div className="text-text font-medium">
+                    {formatTokens(data.conversation.contextTokens)}
+                    {ctx && <span className="text-text-muted font-normal"> / {formatTokens(ctx.window)}</span>}
+                  </div>
                 </div>
                 <div className="rounded-lg bg-surface px-3 py-2">
                   <div className="text-text-muted">Total gastado</div>
                   <div className="text-text font-medium">{formatTokens(data.conversation.totalTokens)}</div>
                 </div>
               </div>
+              {ctx && ctx.window > 0 && (() => {
+                const pct = Math.min(100, Math.round((ctx.used / ctx.window) * 100))
+                const at = Math.round(ctx.autocompactAt * 100)
+                return (
+                  <div>
+                    <div className="relative h-1.5 rounded-full bg-border-input overflow-hidden">
+                      <div className={cn('h-full rounded-full', pct >= at ? 'bg-warning' : 'bg-accent')} style={{ width: `${pct}%` }} />
+                      {ctx.autoCompact && <div className="absolute top-0 h-full w-px bg-text-muted" style={{ left: `${at}%` }} />}
+                    </div>
+                    <p className="mt-1 text-[11px] text-text-muted">
+                      {pct} % del {ctx.limit && ctx.limit < ctx.modelWindow ? 'límite' : 'contexto del modelo'}
+                      {ctx.autoCompact ? ` · compacta al ${at} %` : ' · autocompact desactivado'}
+                      {' · '}
+                      <button className="underline hover:text-text" onClick={() => { setOpen(false); useAppStore.getState().openSettings('general') }}>ajustar</button>
+                    </p>
+                  </div>
+                )
+              })()}
             </section>
           )}
 
