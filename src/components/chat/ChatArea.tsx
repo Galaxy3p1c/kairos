@@ -84,12 +84,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
       {isUser ? (
         <UserAvatar size="sm" className={cn(continued && 'invisible')} />
       ) : (
-        <div
-          className={cn('flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center bg-surface-elevated border border-border', continued && 'invisible')}
-          aria-hidden="true"
-        >
-          <KairosMark className="h-4 w-4" />
-        </div>
+        <KairosMark className={cn('w-8 h-8', continued && 'invisible')} />
       )}
 
       <div className="flex-1 min-w-0">

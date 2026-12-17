@@ -1,3 +1,4 @@
+import { RAVEN_PATH } from './Logo'
 /**
  * Ilustraciones de la app (SVG en línea para que sigan el tema y el color de acento).
  */
@@ -23,10 +24,9 @@ export function WelcomeIllustration({ className }: { className?: string }) {
         <circle cx="216" cy="80" r="4" fill="#3B9EFF" />
         <circle cx="24" cy="80" r="2.5" fill="rgb(var(--color-accent))" opacity=".7" />
       </g>
-      <g transform="translate(84 44) scale(.72)">
-        <path d="M71.2 15.9A40 40 0 1 0 84.1 28.8" stroke="url(#wi-g)" strokeWidth="5" strokeLinecap="round" opacity=".55" />
-        <path d="M36 29v42M41.5 50 62 31.5M41.5 50 64 70.5" stroke="url(#wi-g)" strokeWidth="9.5" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="77.5" cy="22.5" r="6.5" fill="#7CF5D6" className="kairos-spark" />
+      <g transform="translate(86 46) scale(.3238)">
+        <rect x="1.5" y="1.5" width="207" height="207" rx="47" className="kairos-tile" />
+        <path className="kairos-raven" fillRule="evenodd" transform="translate(0 2)" d={RAVEN_PATH} />
       </g>
       <path d="M44 30l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="rgb(var(--color-accent))" opacity=".6" />
       <path d="M196 120l1.5 3.5 3.5 1.5-3.5 1.5-1.5 3.5-1.5-3.5-3.5-1.5 3.5-1.5z" fill="#3B9EFF" opacity=".7" />
@@ -90,10 +90,9 @@ export function ConnectorsIllustration({ className }: { className?: string }) {
       <path d="M30 112h12M36 106v12" stroke="rgb(var(--color-text-muted))" strokeWidth="2.5" strokeLinecap="round" />
       <path d="M198 108l6 8 6-8" stroke="rgb(var(--color-text-muted))" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
       <circle cx="120" cy="140" r="5" stroke="rgb(var(--color-accent))" strokeWidth="2.5" />
-      <rect x="96" y="52" width="48" height="48" rx="14" fill="rgb(var(--color-surface))" stroke="url(#co-g)" strokeWidth="2" />
-      <g transform="translate(100 56) scale(.4)">
-        <path d="M36 29v42M41.5 50 62 31.5M41.5 50 64 70.5" stroke="url(#co-g)" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="77.5" cy="22.5" r="7" fill="#7CF5D6" />
+      <g transform="translate(96 52) scale(.2286)">
+        <rect x="1.5" y="1.5" width="207" height="207" rx="47" className="kairos-tile" />
+        <path className="kairos-raven" fillRule="evenodd" transform="translate(0 2)" d={RAVEN_PATH} />
       </g>
     </svg>
   )

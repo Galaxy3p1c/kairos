@@ -1,56 +1,42 @@
-import { useId } from 'react'
 import { cn } from '../../utils/helpers'
 
-/** Marca de Kairos: una K dentro del arco del tiempo, con el «instante» como punto de luz. */
-export function KairosMark({ className, animated = false }: { className?: string; animated?: boolean }) {
-  const id = useId().replace(/:/g, '')
+/** Silueta del cuervo de Kairos (vectorizada), en una caja de 210 × 210. */
+export const RAVEN_PATH =
+  'M96.2 167.7C95.9 167.6 94.5 167.5 93.3 167.4C92.1 167.2 90.6 167.1 90.0 167.0C88.6 166.8 87.6 166.7 86.8 166.4C86.5 166.3 85.5 166.1 84.6 165.9C79.8 164.7 74.5 162.6 70.9 160.3C66.2 157.4 64.0 155.5 60.6 151.7C55.3 145.7 52.5 138.5 52.0 129.9C51.8 127.0 52.0 122.6 52.4 120.6C52.9 117.6 53.4 115.3 53.5 114.9C53.6 114.7 53.8 114.0 54.0 113.4C56.1 106.4 59.4 100.2 64.5 93.4C65.7 91.8 66.1 91.1 65.9 90.9C65.8 90.7 64.5 91.3 63.3 92.0C56.9 95.9 50.3 102.7 46.4 109.5C45.9 110.4 45.4 111.2 45.4 111.3C45.3 111.5 43.1 116.2 42.8 116.8C42.7 117.1 42.3 118.1 41.9 119.0C41.6 119.9 41.1 121.1 41.0 121.6C40.8 122.1 40.6 122.8 40.5 123.0C40.3 123.4 39.4 126.3 39.0 127.8C38.7 129.0 37.5 132.3 37.3 132.6C37.0 132.9 36.7 132.7 36.4 131.9C35.7 130.2 35.4 128.9 35.1 127.4C35.0 126.5 34.7 125.0 34.6 124.1C33.5 118.2 33.5 109.9 34.6 104.1C34.7 103.5 34.9 102.3 35.0 101.4C35.1 100.4 35.4 99.1 35.6 98.4C35.8 97.8 36.1 96.8 36.2 96.3C36.3 95.9 36.4 95.3 36.5 95.2C36.6 95.0 36.8 94.1 37.1 93.3C37.3 92.5 37.7 91.2 38.0 90.5C38.3 89.8 38.7 88.7 38.9 88.2C40.1 84.9 44.3 77.5 46.5 74.8C46.7 74.5 47.4 73.7 48.0 72.9C49.1 71.5 50.1 70.3 51.9 68.3C53.2 66.9 57.5 62.9 61.0 59.9C63.3 58.0 63.2 57.7 60.5 57.8C57.7 57.8 55.5 58.0 52.4 58.6C50.8 58.9 48.7 59.3 48.2 59.3C47.0 59.2 48.5 57.4 52.4 54.2C56.3 51.0 63.2 46.7 67.4 45.0C69.9 44.0 70.3 43.8 70.8 43.5C71.1 43.4 71.7 43.2 72.1 43.0C72.6 42.9 73.9 42.4 75.1 42.0C76.2 41.6 77.4 41.2 77.8 41.1C78.1 41.1 79.1 40.8 80.0 40.6C83.8 39.6 85.5 39.2 87.3 39.0C88.3 38.9 89.8 38.7 90.4 38.6C95.3 37.9 102.5 37.9 107.1 38.6C107.7 38.7 109.1 38.9 110.2 39.0C111.3 39.1 112.6 39.4 113.0 39.5C113.4 39.6 114.3 39.9 114.9 40.0C118.1 40.8 122.5 42.5 125.1 43.9C125.6 44.2 126.4 44.7 126.8 44.9C130.4 46.8 135.0 51.1 136.9 54.1C137.5 55.1 138.1 55.9 138.5 56.1C138.9 56.3 141.4 56.7 143.9 56.9C147.2 57.3 152.4 58.6 156.1 60.0C158.6 61.0 159.4 61.4 161.5 62.4C167.8 65.7 172.2 69.8 175.2 75.2C176.8 78.3 178.2 83.5 178.0 86.3C177.8 88.1 177.5 88.0 174.4 85.7C169.2 81.8 161.9 78.2 156.6 76.9C155.7 76.7 154.9 76.5 154.7 76.4C154.2 76.2 151.3 75.5 149.8 75.3C142.6 74.0 131.5 74.1 125.4 75.6C122.1 76.4 116.8 78.1 116.4 78.5C115.9 79.1 115.9 79.1 127.4 79.1C138.5 79.1 139.9 79.1 143.5 79.6C147.8 80.2 149.0 80.4 149.8 80.6C150.2 80.7 151.3 80.9 152.0 81.0C153.4 81.2 154.6 81.6 157.8 82.6C158.5 82.8 159.4 83.1 159.8 83.2C160.8 83.5 162.9 84.6 163.1 84.8C163.1 84.9 163.1 85.1 163.0 85.2C162.9 85.3 160.8 85.5 157.4 85.6C153.3 85.7 147.7 86.0 146.2 86.2C145.5 86.3 143.8 86.5 142.4 86.7C137.8 87.3 137.5 87.3 134.2 88.1C133.4 88.4 132.1 88.7 131.4 88.8C129.4 89.3 121.5 92.1 121.0 92.5C120.9 92.5 120.5 92.7 120.1 92.9C119.5 93.1 118.7 93.5 116.1 94.9C108.1 99.1 101.5 105.2 96.8 112.8C95.8 114.5 93.2 119.5 93.0 120.3C92.9 120.7 92.6 121.4 92.4 121.9C92.2 122.4 91.9 123.3 91.8 123.8C91.6 124.4 91.4 125.1 91.3 125.5C91.2 125.8 90.9 127.4 90.7 129.0C90.1 132.7 90.0 137.2 90.5 140.0C90.6 140.9 90.8 142.2 90.9 143.0C91.1 144.5 91.4 145.5 92.0 147.4C93.9 153.6 96.6 158.6 100.5 163.6C102.5 166.1 102.9 166.9 102.3 167.3C101.7 167.7 99.1 167.8 96.2 167.7ZM129.6 159.3C124.1 158.7 120.7 157.8 116.2 155.7C111.0 153.1 106.2 149.1 103.8 145.2C101.2 141.1 100.3 138.3 99.8 133.6C99.5 129.9 100.2 124.8 101.6 121.3C101.8 120.7 102.0 120.1 102.1 119.9C102.3 119.3 104.2 115.7 104.9 114.5C108.0 109.8 113.3 104.7 117.1 102.8C118.2 102.2 118.6 102.2 118.7 102.7C118.8 103.1 118.6 105.0 118.3 106.7C118.0 108.7 118.0 114.0 118.4 116.2C119.2 121.4 120.2 124.6 122.2 128.8C125.2 135.0 129.3 139.9 135.3 144.5C135.9 144.9 138.7 146.8 139.6 147.3C140.9 148.1 142.1 148.8 142.6 149.1C142.9 149.2 143.8 149.7 144.5 150.1C145.2 150.4 146.2 150.9 146.6 151.1C147.0 151.3 147.5 151.5 147.7 151.6C147.9 151.7 148.4 152.0 148.8 152.2C151.5 153.3 153.6 154.4 153.7 154.8C153.7 154.9 153.7 155.1 153.5 155.3C153.2 155.6 151.1 156.6 150.1 156.9C149.6 157.0 148.5 157.3 147.6 157.5C145.3 158.2 142.8 158.7 141.7 158.9C136.6 159.5 132.7 159.6 129.6 159.3ZM113.6 67.9C116.4 67.4 118.6 66.2 121.4 63.5C123.0 62.0 123.1 61.7 122.5 60.9C121.5 59.8 117.4 57.7 114.7 56.9C114.1 56.8 113.4 56.5 113.1 56.4C112.3 56.1 108.7 55.3 107.3 55.1C105.9 55.0 100.4 55.0 98.9 55.1C96.8 55.4 94.6 56.0 94.6 56.4C94.6 56.6 95.1 56.8 96.2 57.1C97.8 57.4 100.3 58.2 100.7 58.6C101.2 59.0 101.5 59.6 101.9 60.8C102.8 64.2 105.2 66.7 108.4 67.7C109.6 68.1 112.0 68.2 113.6 67.9Z'
+
+/**
+ * Marca de Kairos en el color de acento que elige el usuario (Configuración → Apariencia).
+ * Tema oscuro: cuervo de color sobre caja oscura. Tema claro: cuervo blanco sobre caja de color.
+ * Los colores salen de .kairos-tile y .kairos-raven en index.css.
+ */
+export function KairosMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 100 100" fill="none" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`km-${id}`} x1="14" y1="86" x2="86" y2="14" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#00D4AA" />
-          <stop offset="1" stopColor="#3B9EFF" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M71.2 15.9A40 40 0 1 0 84.1 28.8"
-        stroke={`url(#km-${id})`}
-        strokeWidth="5"
-        strokeLinecap="round"
-        opacity=".5"
-        className={animated ? 'kairos-arc' : undefined}
-      />
-      <path
-        d="M36 29v42M41.5 50 62 31.5M41.5 50 64 70.5"
-        stroke={`url(#km-${id})`}
-        strokeWidth="9.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="77.5" cy="22.5" r="6.5" fill="#7CF5D6" className={animated ? 'kairos-spark' : undefined} />
+    <svg viewBox="0 0 210 210" className={cn('flex-shrink-0', className)} aria-hidden="true">
+      <rect x="1.5" y="1.5" width="207" height="207" rx="47" className="kairos-tile" />
+      <path className="kairos-raven" fillRule="evenodd" transform="translate(0 2)" d={RAVEN_PATH} />
     </svg>
   )
 }
 
-/** Icono de la app (marca sobre fondo redondeado). */
-export function KairosAppIcon({ className }: { className?: string }) {
+/** Solo el cuervo, del color del texto (para fondos neutros o tamaños grandes). */
+export function KairosRaven({ className }: { className?: string }) {
   return (
-    <div
-      className={cn(
-        'rounded-[22%] bg-gradient-to-br from-[#1A2330] to-[#07090D] ring-1 ring-white/10 flex items-center justify-center shadow-lg',
-        className
-      )}
-    >
-      <KairosMark className="w-[78%] h-[78%]" />
-    </div>
+    <svg viewBox="30 30 152 152" className={className} fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" d={RAVEN_PATH} />
+    </svg>
   )
+}
+
+/** Icono de la app a tamaño grande (bienvenida, onboarding). */
+export function KairosAppIcon({ className }: { className?: string }) {
+  return <KairosMark className={cn('drop-shadow-lg', className)} />
 }
 
 /** Logotipo: marca + nombre. */
 export function KairosWordmark({ className, suffix }: { className?: string; suffix?: string }) {
   return (
     <span className={cn('inline-flex items-center gap-2 select-none', className)}>
-      <KairosMark className="h-[1.6em] w-[1.6em]" />
+      <KairosMark className="h-[1.5em] w-[1.5em]" />
       <span className="font-semibold tracking-tight text-text">Kairos</span>
       {suffix && <span className="font-medium text-accent">{suffix}</span>}
     </span>

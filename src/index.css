@@ -276,3 +276,21 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .kairos-spark, .kairos-orbit, .kairos-caret, .kairos-flow { animation: none; }
 }
+
+/* Logo de Kairos: en tema oscuro, cuervo del color de acento sobre caja oscura;
+   en tema claro, cuervo blanco sobre caja del color de acento. */
+.kairos-tile {
+  fill: #1a191e;
+  stroke: rgb(255 255 255 / 0.1);
+  stroke-width: 3;
+}
+.kairos-raven {
+  fill: rgb(var(--color-accent));
+}
+[data-theme="light"] .kairos-tile {
+  fill: rgb(var(--color-accent));
+  stroke: none;
+}
+[data-theme="light"] .kairos-raven {
+  fill: #fff;
+}
