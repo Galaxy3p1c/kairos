@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Archive, X } from 'lucide-react'
+import { cn } from '../../utils/helpers'
+import { conversationContext } from '../../utils/tauri'
+import { compact } from '../../utils/slashCommands'
+import { useSettings, CONTEXT_LIMITS } from '../../hooks/useSettings'
+import { useAppStore } from '../../stores/appStore'
+
+const fmt = (n: number) =>
+  n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, '')}k` : String(n)
+
+/** Los tres tramos del contexto, con colores del tema. */
+const PARTS = [
+  { key: 'messages', label: 'Conversación', hint: 'Tus mensajes y las respuestas', color: 'bg-accent' },
+  { key: 'fixed', label: 'Instrucciones y herramientas', hint: 'Lo que Kairos envía siempre', color: 'bg-text-muted' },
+  { key: 'free', label: 'Libre', hint: 'Lo que queda antes del límite', color: 'bg-border-input' },
+] as const
+
+/** Barrita de contexto junto a la barra de prompts; al pulsarla muestra cómo se va llenando. */
+export function ContextMeter({ conversationId }: { conversationId?: string | null }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const { settings, updateSettings } = useSettings()
+  const isStreaming = useAppStore((s) => s.isStreaming)
+
+  const { data: ctx } = useQuery({
+    queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autoCompact],
+    queryFn: () => conversationContext(conversationId!),
+    enabled: !!conversationId,
+  })
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', esc)
+    }
+  }, [open])
+
+  if (!conversationId || !ctx || ctx.window <= 0) return null
+
+  const used = Math.min(ctx.used, ctx.window)
+  // Si se pasó del límite, se recorta todo a la barra (los tramos siempre suman el 100 %).
+  const fixed = Math.min(ctx.fixed, used)
+  const values = { messages: used - fixed, fixed, free: ctx.window - used }
+  const pct = (n: number) => (n / ctx.window) * 100
+  const usedPct = Math.round(pct(used))
+  const at = Math.round(ctx.autocompactAt * 100)
+  const untilCompact = Math.max(0, Math.round(ctx.window * ctx.autocompactAt) - used)
+  const limited = ctx.limit > 0 && ctx.limit < ctx.modelWindow
+
+  const bar = (height: string) => (
+    <div className={cn('relative flex w-full overflow-hidden rounded-full bg-border-input', height)}>
+      {PARTS.filter((p) => p.key !== 'free').map((p) => (
+        <div key={p.key} className={cn('h-full transition-all duration-500', p.color)} style={{ width: `${pct(values[p.key])}%` }} />
+      ))}
+    </div>
+  )
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated transition-colors"
+        aria-expanded={open}
+        aria-label={`Contexto: ${usedPct} % usado`}
+        title={`Contexto: ${usedPct} % usado`}
+      >
+        <span className="w-10">{bar('h-1.5')}</span>
+        <span className={cn('tabular-nums text-[11px]', usedPct >= at && ctx.autoCompact ? 'text-warning' : 'text-text-muted')}>
+          {usedPct}%
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className="absolute bottom-full right-0 mb-2 w-72 rounded-xl border border-border bg-surface-elevated shadow-2xl p-4 space-y-4 z-50 animate-in"
+          role="dialog"
+          aria-label="Contexto"
+        >
+          <div className="flex items-center">
+            <span className="font-medium text-text text-sm">Contexto</span>
+            <button onClick={() => setOpen(false)} className="ml-auto p-1 -m-1 text-text-muted hover:text-text" aria-label="Cerrar">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between">
+              <span className="text-lg font-semibold text-text tabular-nums">{usedPct} % usado</span>
+              <span className="text-xs text-text-muted tabular-nums">{fmt(used)} / {fmt(ctx.window)}</span>
+            </div>
+            <div className="relative">
+              {bar('h-2')}
+              {ctx.autoCompact && (
+                <div
+                  className="absolute -top-1 -bottom-1 w-0.5 rounded-full bg-text"
+                  style={{ left: `${at}%` }}
+                  title={`Se compacta al ${at} %`}
+                />
+              )}
+            </div>
+          </div>
+
+          <ul className="space-y-1.5 text-xs">
+            {PARTS.map((p) => (
+              <li key={p.key} className="flex items-center gap-2" title={p.hint}>
+                <span className={cn('h-2.5 w-2.5 rounded-sm flex-shrink-0', p.color)} />
+                <span className="text-text">{p.label}</span>
+                <span className="ml-auto tabular-nums text-text-muted">{fmt(values[p.key])}</span>
+                <span className="w-9 text-right tabular-nums text-text">{Math.round(pct(values[p.key]))}%</span>
+              </li>
+            ))}
+          </ul>
+
+          <p className="text-xs text-text-muted leading-relaxed">
+            {used === 0
+              ? 'Se llena con cada mensaje. Al acercarse al límite, Kairos resume lo más antiguo para seguir.'
+              : ctx.autoCompact
+                ? untilCompact > 0
+                  ? `Faltan ${fmt(untilCompact)} para que Kairos resuma lo más antiguo (al ${at} %).`
+                  : 'Kairos resumirá lo más antiguo con tu próximo mensaje.'
+                : 'Compactar automáticamente está desactivado.'}
+          </p>
+
+          <div className="flex items-center gap-2 border-t border-border pt-3">
+            <label className="text-xs text-text-muted" htmlFor="context-limit">Límite</label>
+            <select
+              id="context-limit"
+              value={settings.contextLimit ?? 0}
+              onChange={(e) => updateSettings({ contextLimit: Number(e.target.value) })}
+              className="min-w-0 flex-1 rounded-md border border-border-input bg-surface px-2 py-1 text-xs text-text"
+            >
+              {CONTEXT_LIMITS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.value === 0 ? `Todo (${fmt(ctx.modelWindow)})` : fmt(o.value)}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => { setOpen(false); compact('') }}
+              disabled={isStreaming || used === 0}
+              className="flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-xs text-text hover:bg-border disabled:opacity-40 disabled:pointer-events-none transition-colors"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Compactar
+            </button>
+          </div>
+          {limited && (
+            <p className="-mt-2 text-[11px] text-text-muted">El modelo admite hasta {fmt(ctx.modelWindow)}.</p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

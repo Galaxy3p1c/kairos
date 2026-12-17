@@ -7,6 +7,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { sendChatMessage } from '../../utils/sendMessage'
 import { PromptTemplates } from './PromptTemplates'
+import { ContextMeter } from './ContextMeter'
 import { findCommand, matchCommands, runCommandText } from '../../utils/slashCommands'
 import type { LucideIcon } from 'lucide-react'
 
@@ -240,7 +241,8 @@ export function Composer() {
   }
 
   const handleStop = () => {
-    if (activeConversationId) cancelStream(activeConversationId).catch(() => {})
+    const streamingId = useAppStore.getState().streamingConversationId ?? activeConversationId
+    if (streamingId) cancelStream(streamingId).catch(() => {})
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -558,7 +560,10 @@ export function Composer() {
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={
-                isStreaming ? 'Generando respuesta…'
+                isStreaming
+                  ? useAppStore.getState().streamingConversationId && useAppStore.getState().streamingConversationId !== activeConversationId
+                    ? 'Kairos está respondiendo en otra conversación…'
+                    : 'Generando respuesta…'
                   : !content && !hasConversation ? 'Escribe un mensaje… (/ para ver los comandos)'
                   : isCode ? 'Pide un cambio en el proyecto… (@ para mencionar archivos)'
                   : 'Escribe un mensaje…'
@@ -652,6 +657,7 @@ export function Composer() {
               </span>
             ) : null}
           </span>
+          <ContextMeter conversationId={activeConversationId} />
           <UsageIndicator conversationId={activeConversationId} providerId={provider?.id} />
         </div>
       </div>

@@ -30,8 +30,9 @@ export function useShortcuts() {
       const mod = e.metaKey || e.ctrlKey
       const inChat = st.currentView === 'chat' || st.currentView === 'code'
 
-      if (e.key === 'Escape' && st.isStreaming && st.activeConversationId && !st.toolApproval) {
-        cancelStream(st.activeConversationId).catch(() => {})
+      const streamingId = st.streamingConversationId ?? st.activeConversationId
+      if (e.key === 'Escape' && st.isStreaming && streamingId && !st.toolApproval) {
+        cancelStream(streamingId).catch(() => {})
         return
       }
       if (!mod || e.altKey) return

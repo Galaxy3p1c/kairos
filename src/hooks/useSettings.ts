@@ -18,10 +18,21 @@ import {
   installUpdate,
 } from '../utils/tauri'
 
-/** Hook para configuración de la app */
+/** Topes de contexto que puede elegir el usuario (0 = todo el del modelo). */
+export const CONTEXT_LIMITS = [
+  { value: 0, label: 'Todo el del modelo' },
+  { value: 16000, label: '16k tokens' },
+  { value: 32000, label: '32k tokens' },
+  { value: 64000, label: '64k tokens' },
+  { value: 100000, label: '100k tokens' },
+  { value: 200000, label: '200k tokens' },
+  { value: 500000, label: '500k tokens' },
+]
+
 /** Ancho máximo del chat según el ajuste. */
 export const CHAT_WIDTHS: Record<string, string> = { narrow: '40rem', normal: '48rem', wide: '72rem' }
 
+/** Hook para configuración de la app */
 export function useSettings() {
   const { settings, setSettings, updateSettings: updateSettingsStore } = useAppStore()
   const queryClient = useQueryClient()

@@ -353,15 +353,18 @@ export function ChatArea() {
   const {
     activeConversationId,
     messages,
-    isStreaming,
+    isStreaming: streamingAnywhere,
+    streamingConversationId,
     streamingMessageId,
     setStreaming,
     addMessage,
     updateMessage,
   } = useAppStore()
+  // Lo que se está generando en otra conversación no se pinta aquí.
+  const isStreaming = streamingAnywhere && streamingConversationId === activeConversationId
 
   const { conversations, currentView } = useAppStore()
-  useConversationMessages(activeConversationId)
+  const loadState = useConversationMessages(activeConversationId)
   const conversation = conversations.find(c => c.id === activeConversationId)
   const conversationMessages = messages[activeConversationId || ''] || []
   const toolApproval = useAppStore((s) => s.toolApproval)
@@ -386,7 +389,7 @@ export function ChatArea() {
 
   /** Regenera: vuelve a enviar el mensaje del usuario que originó esta respuesta. */
   const handleRegenerate = (messageId: string) => {
-    if (isStreaming) return
+    if (streamingAnywhere) return
     const idx = conversationMessages.findIndex((m) => m.id === messageId)
     for (let k = idx - 1; k >= 0; k--) {
       if (conversationMessages[k].role === 'user') {
@@ -424,6 +427,29 @@ export function ChatArea() {
   }
 
   // Pantalla de bienvenida: sin conversación abierta o antes del primer mensaje.
+  // Abriendo un chat anterior: mientras llegan sus mensajes, o si no se pudieron cargar.
+  if (activeConversationId && visibleMessages.length === 0 && !isStreaming && !loadState.hasData) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-text-muted" role="status">
+        {loadState.error ? (
+          <>
+            <p>No se pudo cargar esta conversación.</p>
+            <p className="text-xs max-w-sm text-center">{String(loadState.error)}</p>
+            <Button variant="secondary" size="sm" onClick={() => loadState.refetch()}>
+              <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+              Reintentar
+            </Button>
+          </>
+        ) : (
+          <>
+            <Loader2 className="h-5 w-5 animate-spin text-accent" />
+            <p>Cargando conversación…</p>
+          </>
+        )}
+      </div>
+    )
+  }
+
   if (!activeConversationId || (visibleMessages.length === 0 && !isStreaming)) {
     const isCode = currentView === 'code'
     const project = activeConversationId ? conversation?.workspace : null

@@ -6,6 +6,7 @@ import {
   Brain, Zap, Globe, Settings, RefreshCw, Edit2, CheckCircle, X, Wrench,
 } from 'lucide-react'
 import { SHORTCUTS } from '../hooks/useShortcuts'
+import { CONTEXT_LIMITS } from '../hooks/useSettings'
 import { Button, Input, Select, Modal } from '@/components/ui'
 import { useAppStore } from '@/stores/appStore'
 import { useProviders } from '@/hooks'
@@ -15,16 +16,6 @@ import { ProfileSettings } from './settings/ProfileSettings'
 import { UserRound } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
 
-/** Topes de contexto que puede elegir el usuario (0 = todo el del modelo). */
-export const CONTEXT_LIMITS = [
-  { value: 0, label: 'Todo el del modelo' },
-  { value: 16000, label: '16k tokens' },
-  { value: 32000, label: '32k tokens' },
-  { value: 64000, label: '64k tokens' },
-  { value: 100000, label: '100k tokens' },
-  { value: 200000, label: '200k tokens' },
-  { value: 500000, label: '500k tokens' },
-]
 import { PROVIDER_CONFIGS, type ProviderType } from '@/types'
 
 const tabs = [

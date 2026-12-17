@@ -23,3 +23,11 @@
   de nombre, API key y Base URL de los proveedores ya creados.
 - [x] Apple Silicon se compila en un Mac Intel de GitHub (las máquinas Apple Silicon
   cancelaban el trabajo por falta de capacidad).
+
+## 0.1.8
+
+- [x] Barrita de contexto de 3 colores (conversación, instrucciones y herramientas, libre)
+  junto a la barra de prompts, con panel al pulsarla.
+- [x] Los chats anteriores cargan aunque otra conversación esté respondiendo
+  (antes se quedaban vacíos, sobre todo en Kairos Code); aviso de carga y Reintentar.
+- [x] Parar y Esc detienen la conversación que responde, no la abierta.

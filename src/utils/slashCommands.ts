@@ -56,12 +56,12 @@ const activeId = () => useAppStore.getState().activeConversationId
 const fmt = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n)
 
 /** /compact [instrucciones]: resume la conversación y sigue desde el resumen. */
-async function compact(instructions: string) {
+export async function compact(instructions: string) {
   const st = useAppStore.getState()
   const cid = activeId()!
   if (st.isStreaming) return toast('info', 'Espera a que termine la respuesta')
   toast('info', 'Compactando la conversación…', 'Kairos está resumiendo lo anterior')
-  st.setStreaming(true)
+  st.setStreaming(true, undefined, cid)
   try {
     const summary = await compactConversation(cid, instructions)
     useAppStore.getState().addMessage(cid, summary)
@@ -70,7 +70,9 @@ async function compact(instructions: string) {
     toast('error', 'No se pudo compactar', typeof e === 'string' ? e : String(e))
   } finally {
     useAppStore.getState().setStreaming(false)
+    queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
     queryClient.invalidateQueries({ queryKey: ['usage'] })
+    queryClient.invalidateQueries({ queryKey: ['context'] })
   }
 }
 

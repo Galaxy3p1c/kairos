@@ -51,7 +51,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   const placeholderId = `streaming-${now}`
   store.addMessage(cid, { id: tempUserId, conversationId: cid, role: 'user', content, createdAt: now })
   store.addMessage(cid, { id: placeholderId, conversationId: cid, role: 'assistant', content: '', createdAt: now })
-  store.setStreaming(true, placeholderId)
+  store.setStreaming(true, placeholderId, cid)
 
   const st = () => useAppStore.getState()
   // Burbuja del asistente que recibe el texto ahora mismo (null entre rondas de herramientas).
@@ -106,13 +106,16 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         else st().addMessage(cid, final)
         st().setStreaming(false)
         queryClient.invalidateQueries({ queryKey: ['conversations'] })
+        queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
         queryClient.invalidateQueries({ queryKey: ['usage'] })
+        queryClient.invalidateQueries({ queryKey: ['context'] })
         const title = st().conversations.find((c) => c.id === cid)?.title
         notifyIfAway(title ? `Kairos respondió · ${title}` : 'Kairos respondió', final.content)
       },
       onError: (err) => {
         if (current) st().removeMessage(cid, current)
         st().setStreaming(false)
+        queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
         if (err !== 'Respuesta detenida') {
           useToastStore.getState().add({ type: 'error', title: 'No se pudo obtener respuesta', message: err })
         }

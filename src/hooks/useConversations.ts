@@ -69,19 +69,28 @@ export function useConversations() {
 /** Carga los mensajes de la conversación activa en el store. */
 export function useConversationMessages(conversationId: string | null) {
   const setMessages = useAppStore((s) => s.setMessages)
+  // Solo importa si se está generando una respuesta en ESTA conversación.
+  const streamingHere = useAppStore((s) => s.isStreaming && s.streamingConversationId === conversationId)
 
   const query = useQuery({
     queryKey: ['conversation', conversationId],
     queryFn: () => getConversation(conversationId!),
     enabled: !!conversationId,
+    retry: 2,
   })
 
   useEffect(() => {
-    // No pisar los mensajes mientras se está generando una respuesta.
-    if (query.data && conversationId && !useAppStore.getState().isStreaming) {
+    // No pisar los mensajes de la conversación que está generando la respuesta;
+    // cuando termina, este efecto vuelve a ejecutarse y se aplican los guardados.
+    if (query.data && conversationId && query.data.id === conversationId && !streamingHere) {
       setMessages(conversationId, query.data.messages)
     }
-  }, [query.data, conversationId, setMessages])
+  }, [query.data, conversationId, streamingHere, setMessages])
 
-  return { isLoading: query.isLoading, error: query.error }
+  return {
+    isLoading: query.isLoading,
+    error: query.error,
+    hasData: !!query.data,
+    refetch: query.refetch,
+  }
 }

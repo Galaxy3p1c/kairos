@@ -389,6 +389,15 @@ sin que el usuario lo pida expresamente. Al terminar, resume qué cambiaste y c�
 
 /// Instrucciones de sistema que se añaden cuando hay herramientas disponibles.
 /// Lo que el usuario ha contado de sí mismo en su perfil.
+/// Tokens que ocupan el system prompt y las herramientas en la última petición de cada conversación.
+static FIXED_CONTEXT: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, u64>>> =
+    once_cell::sync::Lazy::new(Default::default);
+
+/// Estimación de tokens a partir de caracteres (unos 4 por token).
+fn estimate_tokens(chars: usize) -> u64 {
+    (chars as u64).div_ceil(4)
+}
+
 /// Rowid del último resumen de la conversación (?1), o 0 si no hay.
 const SINCE_SUMMARY: &str =
     "COALESCE((SELECT MAX(rowid) FROM messages WHERE conversation_id = ?1 AND role = 'summary'), 0)";
@@ -609,6 +618,9 @@ pub struct ContextInfo {
     pub model_window: u64,
     /// Archivo de instrucciones del proyecto que se está usando (KAIROS.md, CLAUDE.md…).
     pub memory_file: Option<String>,
+    /// De `used`: lo que ocupan instrucciones y herramientas (estimado) y la conversación.
+    pub fixed: u64,
+    pub messages: u64,
 }
 
 const MEMORY_TEMPLATE: &str = "# Instrucciones para Kairos\n\n\
@@ -657,7 +669,10 @@ pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_
         .flatten();
     let memory_file = ws.and_then(|w| project_memory(std::path::Path::new(&w)).map(|(f, _)| f.to_string()));
     let s = settings::load(&state).await.unwrap_or_default();
+    let fixed = FIXED_CONTEXT.lock().get(&conversation_id).copied().unwrap_or(0).min(used);
     Ok(ContextInfo {
+        fixed,
+        messages: used - fixed,
         used,
         window,
         model_window: context_window(&model),
@@ -875,6 +890,11 @@ async fn run_turn(
             None => profile,
         });
     }
+
+    // Cuánto ocupan las instrucciones y las herramientas (para el desglose del contexto).
+    let fixed_chars = request.system.as_deref().map_or(0, str::len)
+        + serde_json::to_string(&request.tools).map_or(0, |t| t.len());
+    FIXED_CONTEXT.lock().insert(conversation_id.to_string(), estimate_tokens(fixed_chars));
 
     for round in 0..=MAX_TOOL_ROUNDS {
         if round == MAX_TOOL_ROUNDS {

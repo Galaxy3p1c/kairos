@@ -33,6 +33,8 @@ interface AppState {
   messages: Record<string, Message[]>
   isStreaming: boolean
   streamingMessageId: string | null
+  /** Conversación que está generando la respuesta (solo puede haber una a la vez). */
+  streamingConversationId: string | null
   /** Herramienta que espera el permiso del usuario. */
   toolApproval: ToolApprovalRequest | null
   /** Llamadas a herramientas que se están ejecutando ahora. */
@@ -82,7 +84,7 @@ interface AppState {
   addMessage: (conversationId: string, message: Message) => void
   updateMessage: (conversationId: string, messageId: string, updates: Partial<Message>) => void
   removeMessage: (conversationId: string, messageId: string) => void
-  setStreaming: (streaming: boolean, messageId?: string) => void
+  setStreaming: (streaming: boolean, messageId?: string, conversationId?: string) => void
   setToolApproval: (request: ToolApprovalRequest | null) => void
   setToolRunning: (toolCallId: string, running: boolean) => void
   setEditingMessage: (id: string | null) => void
@@ -166,6 +168,7 @@ export const useAppStore = create<AppState>()(
       messages: {},
       isStreaming: false,
       streamingMessageId: null,
+      streamingConversationId: null,
       toolApproval: null,
       runningToolIds: [],
       editingMessageId: null,
@@ -262,10 +265,14 @@ export const useAppStore = create<AppState>()(
             [conversationId]: (state.messages[conversationId] || []).filter((m) => m.id !== messageId),
           },
         })),
-      setStreaming: (streaming, messageId) =>
-        set(streaming
-          ? { isStreaming: true, streamingMessageId: messageId || null }
-          : { isStreaming: false, streamingMessageId: null, toolApproval: null, runningToolIds: [] }),
+      setStreaming: (streaming, messageId, conversationId) =>
+        set((state) => streaming
+          ? {
+              isStreaming: true,
+              streamingMessageId: messageId || null,
+              streamingConversationId: conversationId ?? state.streamingConversationId,
+            }
+          : { isStreaming: false, streamingMessageId: null, streamingConversationId: null, toolApproval: null, runningToolIds: [] }),
       setToolApproval: (request) => set({ toolApproval: request }),
       setEditingMessage: (id) => set({ editingMessageId: id }),
       setPrintConversation: (id) => set({ printConversationId: id }),
@@ -347,6 +354,7 @@ export const useAppStore = create<AppState>()(
         messages: {},
         isStreaming: false,
         streamingMessageId: null,
+        streamingConversationId: null,
         toolApproval: null,
         runningToolIds: [],
         mcpServers: [],

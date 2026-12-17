@@ -267,6 +267,9 @@ export interface ContextInfo {
   autocompactAt: number
   limit: number
   modelWindow: number
+  /** Parte de `used`: instrucciones y herramientas (estimado) y conversación. */
+  fixed: number
+  messages: number
   memoryFile?: string | null
 }
 
