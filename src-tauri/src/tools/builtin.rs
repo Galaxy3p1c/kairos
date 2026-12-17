@@ -439,11 +439,23 @@ pub static USER_PATH: Lazy<String> = Lazy::new(|| {
     format!("{base}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 });
 
+/// En Windows, que un proceso hijo no abra su propia ventana de consola.
+pub fn hide_console(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Shell con el que se ejecutan los comandos: `cmd /C` en Windows, `$SHELL -c` en macOS y Linux.
 fn shell_command(command: &str) -> tokio::process::Command {
     if cfg!(windows) {
         let mut cmd = tokio::process::Command::new("cmd");
         cmd.arg("/C").arg(command);
+        hide_console(&mut cmd);
         cmd
     } else {
         let default = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };

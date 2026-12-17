@@ -2,32 +2,52 @@ name: Publicar versión
 
 # Se ejecuta al subir una etiqueta vX.Y.Z (o a mano desde la pestaña Actions)
 # y deja los instaladores de macOS, Windows y Linux en GitHub Releases.
+# A mano se puede elegir publicar solo para una plataforma (por ejemplo, un parche de Windows).
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      plataformas:
+        description: Para qué sistemas compilar
+        type: choice
+        default: todas
+        options: [todas, windows, macos, linux]
 
 permissions:
   contents: write
 
 jobs:
+  plataformas:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.elegir.outputs.include }}
+    steps:
+      - id: elegir
+        env:
+          ELEGIDAS: ${{ inputs.plataformas || 'todas' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          todas = {
+              "macos": [
+                  {"platform": "macos-latest", "args": "--target aarch64-apple-darwin", "rust_target": "aarch64-apple-darwin"},
+                  {"platform": "macos-latest", "args": "--target x86_64-apple-darwin", "rust_target": "x86_64-apple-darwin"},
+              ],
+              "windows": [{"platform": "windows-latest", "args": "", "rust_target": ""}],
+              "linux": [{"platform": "ubuntu-22.04", "args": "", "rust_target": ""}],
+          }
+          elegidas = os.environ["ELEGIDAS"]
+          include = [x for k, v in todas.items() if elegidas in ("todas", k) for x in v]
+          print("include=" + json.dumps(include))
+          PY
+
   build:
+    needs: plataformas
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            rust_target: aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            rust_target: x86_64-apple-darwin
-          - platform: windows-latest
-            args: ''
-            rust_target: ''
-          - platform: ubuntu-22.04
-            args: ''
-            rust_target: ''
+        include: ${{ fromJSON(needs.plataformas.outputs.include) }}
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4

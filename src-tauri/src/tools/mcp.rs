@@ -110,6 +110,7 @@ impl McpClient {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        super::builtin::hide_console(&mut cmd);
         if let Some(home) = dirs::home_dir() {
             cmd.current_dir(home);
         }
