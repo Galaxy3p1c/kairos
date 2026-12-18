@@ -176,6 +176,7 @@ export function RavenMascot({
   facing = 1,
   walking = false,
   look = { x: 0, y: 1 },
+  tilt = 0,
 }: {
   className?: string
   mood?: MascotMood
@@ -189,6 +190,8 @@ export function RavenMascot({
   /** Está andando por el borde (mueve las patas). */
   walking?: boolean
   look?: Look
+  /** De frente: inclina la cabeza (grados) hacia lo que mira. */
+  tilt?: number
 }) {
   const appMood = useMascotMood(live && !forced)
   const [trick, setTrick] = useState<Trick>(null)
@@ -280,51 +283,62 @@ export function RavenMascot({
 
       {mood === 'party' && <g className="raven-px-confetti">{px(CONFETTI, 'cf')}</g>}
 
-      {front ? (
-        <g className="raven-px-body">
-          {draw((p) => p.c !== 'D' && p.c !== 'W', FRONT)}
-          <g className="raven-px-wing">{draw((p) => p.c === 'D', FRONT)}</g>
-          <g className="raven-px-eye raven-px-eyes">
-            {draw((p) => p.c === 'W', FRONT)}
-            {px([[look.x < 0 ? 5 : 6, 3 + look.y, '#1e0b3a'], [look.x > 0 ? 9 : 8, 3 + look.y, '#1e0b3a']], 'pu')}
-          </g>
-          {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE.map(([x, y, c]) => [x + 3, y, c]), 'cof')}</g>}
-          {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
-        </g>
-      ) : (
-        <g transform={facing < 0 ? 'translate(14 0) scale(-1 1)' : undefined}>
-          {busy && !perched && (
-            <g className="raven-px-laptop">
-              {px(LAPTOP, 'lp')}
-              {/* pantalla encendida */}
-              <rect className="raven-px-screen" x="16.2" y="6.4" width="0.6" height="4" fill="#4ade80" />
-            </g>
-          )}
-          {writing && <g className="raven-px-ink">{px(INK, 'ink')}</g>}
-
+      {/* Al girarse (de perfil a de frente o de lado) se vuelve a montar y hace la animación de giro. */}
+      <g
+        key={`${view}${facing}`}
+        className="raven-px-turn"
+        style={{ transform: `rotate(${front ? tilt : 0}deg)` }}
+      >
+        {front ? (
           <g className="raven-px-body">
-            {draw((p) => p.c !== 'D' && p.c !== 'K' && !(walking && p.c === 'F'))}
-            {walking && (
-              <>
-                <g className="raven-px-step-a">{px(STEP_A, 'sa')}</g>
-                <g className="raven-px-step-b">{px(STEP_B, 'sb')}</g>
-              </>
-            )}
-            <g className="raven-px-wing">{draw((p) => p.c === 'D')}</g>
-            <g className="raven-px-eye">{draw((p) => p.c === 'K')}</g>
-            {writing && <g className="raven-px-quill">{px(QUILL, 'q')}</g>}
-            {/* «manos» tecleando */}
-            {busy && !perched && (
-              <g className="raven-px-hands">
-                <g className="raven-px-hand-a">{px([[11, 9, '#6d28d9'], [12, 10, '#6d28d9']], 'ha')}</g>
-                <g className="raven-px-hand-b">{px([[11, 9, '#6d28d9'], [12, 9, '#6d28d9']], 'hb')}</g>
-              </g>
-            )}
-            {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE, 'cof')}</g>}
+            {draw((p) => p.c !== 'D' && p.c !== 'W', FRONT)}
+            <g className="raven-px-wing">{draw((p) => p.c === 'D', FRONT)}</g>
+            <g className="raven-px-eye raven-px-eyes">
+              {draw((p) => p.c === 'W', FRONT)}
+              {/* Pupilas: se deslizan hacia donde mira (transición suave, no a saltos de píxel). */}
+              <rect className="raven-px-pupil" x="6" y="3" width="1.02" height="1.02" fill="#1e0b3a"
+                style={{ transform: `translate(${look.x < 0 ? -1 : 0}px, ${look.y}px)` }} />
+              <rect className="raven-px-pupil" x="8" y="3" width="1.02" height="1.02" fill="#1e0b3a"
+                style={{ transform: `translate(${look.x > 0 ? 1 : 0}px, ${look.y}px)` }} />
+            </g>
+            {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE.map(([x, y, c]) => [x + 3, y, c]), 'cof')}</g>}
             {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
           </g>
-        </g>
-      )}
+        ) : (
+          <g transform={facing < 0 ? 'translate(14 0) scale(-1 1)' : undefined}>
+            {busy && !perched && (
+              <g className="raven-px-laptop">
+                {px(LAPTOP, 'lp')}
+                {/* pantalla encendida */}
+                <rect className="raven-px-screen" x="16.2" y="6.4" width="0.6" height="4" fill="#4ade80" />
+              </g>
+            )}
+            {writing && <g className="raven-px-ink">{px(INK, 'ink')}</g>}
+
+            <g className="raven-px-body">
+              {draw((p) => p.c !== 'D' && p.c !== 'K' && !(walking && p.c === 'F'))}
+              {walking && (
+                <>
+                  <g className="raven-px-step-a">{px(STEP_A, 'sa')}</g>
+                  <g className="raven-px-step-b">{px(STEP_B, 'sb')}</g>
+                </>
+              )}
+              <g className="raven-px-wing">{draw((p) => p.c === 'D')}</g>
+              <g className="raven-px-eye">{draw((p) => p.c === 'K')}</g>
+              {writing && <g className="raven-px-quill">{px(QUILL, 'q')}</g>}
+              {/* «manos» tecleando */}
+              {busy && !perched && (
+                <g className="raven-px-hands">
+                  <g className="raven-px-hand-a">{px([[11, 9, '#6d28d9'], [12, 10, '#6d28d9']], 'ha')}</g>
+                  <g className="raven-px-hand-b">{px([[11, 9, '#6d28d9'], [12, 9, '#6d28d9']], 'hb')}</g>
+                </g>
+              )}
+              {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE, 'cof')}</g>}
+              {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
+            </g>
+          </g>
+        )}
+      </g>
 
       {bubble && (
         <g className="raven-px-bubble">
@@ -440,6 +454,8 @@ export function PerchedRaven({ className }: { className?: string }) {
   const [facing, setFacing] = useState<1 | -1>(-1)
   const [near, setNear] = useState(false)
   const [look, setLook] = useState<Look>({ x: 0, y: 1 })
+  const [tilt, setTilt] = useState(0)
+  const [landed, setLanded] = useState(false)
 
   // Ancho del borde por el que puede andar.
   useEffect(() => {
@@ -469,6 +485,8 @@ export function PerchedRaven({ className }: { className?: string }) {
       const dy = last.clientY - (r.top + r.height / 2)
       setNear(Math.hypot(dx, dy) < NOTICE_DISTANCE)
       setLook({ x: dx < -12 ? -1 : dx > 12 ? 1 : 0, y: dy > 6 ? 1 : 0 })
+      // Ladea la cabeza hacia el cursor (como mucho 10°).
+      setTilt(Math.max(-10, Math.min(10, dx / 12)))
     }
     const onMove = (e: PointerEvent) => {
       last = e
@@ -506,6 +524,13 @@ export function PerchedRaven({ className }: { className?: string }) {
     return () => clearTimeout(t)
   }, [walk])
 
+  // Saltito al llegar.
+  useEffect(() => {
+    if (!landed) return
+    const t = setTimeout(() => setLanded(false), 500)
+    return () => clearTimeout(t)
+  }, [landed])
+
   const busy = mood === 'typing' || mood === 'working'
   // Al ponerse a escribir mira hacia el texto (a la izquierda).
   useEffect(() => {
@@ -526,7 +551,11 @@ export function PerchedRaven({ className }: { className?: string }) {
           transition: walk ? `transform ${Math.round(walk.ms)}ms linear` : 'none',
           visibility: width ? 'visible' : 'hidden',
         }}
-        onTransitionEnd={(e) => e.target === e.currentTarget && setWalk(null)}
+        onTransitionEnd={(e) => {
+          if (e.target !== e.currentTarget) return
+          setWalk(null)
+          setLanded(true)
+        }}
       >
         <RavenMascot
           live
@@ -536,7 +565,8 @@ export function PerchedRaven({ className }: { className?: string }) {
           facing={walk?.facing ?? facing}
           walking={walking}
           look={near ? look : { x: 0, y: 1 }}
-          className="w-full"
+          tilt={near ? tilt : 0}
+          className={cn('w-full', landed && 'raven-landed')}
         />
       </div>
     </div>

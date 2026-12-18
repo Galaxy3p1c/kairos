@@ -139,6 +139,7 @@ Basado en la skill caveman («di menos, lee menos»):
   - Tranquilo: de frente, parpadea y sigue el cursor con los ojos; si el cursor se acerca, se gira a mirarlo.
   - De vez en cuando se da un paseo por el borde de la barra (de perfil, moviendo las patas).
   - Mientras Kairos responde: de perfil, escribiendo con una pluma sobre la barra (va dejando tinta).
+  - Animación fluida a los fps de la pantalla: giro animado, pupilas que se deslizan, inclina la cabeza hacia el cursor, se balancea al andar, se inclina al escribir y da un saltito al aterrizar.
   - Respeta «reducir movimiento» del sistema (no anda ni se anima).
 
 ## 0.2.0 (en planificación)
