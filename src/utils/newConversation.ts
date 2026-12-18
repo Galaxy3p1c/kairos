@@ -46,15 +46,12 @@ export async function startNewConversation(
     return null
   }
 
-  let workspace = opts.workspace
-  if (workspace === undefined) {
-    // Reutiliza el proyecto de la conversación actual del mismo modo.
-    const current = state.conversations.find((c) => c.id === state.activeConversationId)
-    workspace = current && (current.mode ?? 'chat') === mode ? current.workspace ?? null : null
-  }
-  if (mode === 'code' && !workspace) {
-    workspace = await pickProjectFolder()
+  // El modo chat no trabaja con carpetas: eso es cosa de Kairos Code.
+  let workspace: string | null = null
+  if (mode === 'code') {
+    workspace = opts.workspace ?? state.codeProject ?? (await pickProjectFolder())
     if (!workspace) return null
+    state.setCodeProject(workspace)
   }
 
   try {
@@ -77,15 +74,41 @@ export async function changeProject(conversationId: string): Promise<void> {
   try {
     await setConversationWorkspace(conversationId, folder)
     useAppStore.getState().updateConversation(conversationId, { workspace: folder })
+    useAppStore.getState().setCodeProject(folder)
     queryClient.invalidateQueries({ queryKey: ['conversations'] })
   } catch (err) {
     useToastStore.getState().add({ type: 'error', title: 'No se pudo cambiar el proyecto', message: errorText(err) })
   }
 }
 
-/** Cambia de sección (chat / code) activando la última conversación de ese modo. */
+/** Elige otra carpeta como proyecto actual de Kairos Code. */
+export async function chooseCodeProject(): Promise<string | null> {
+  const folder = await pickProjectFolder()
+  if (folder) useAppStore.getState().setCodeProject(folder)
+  return folder
+}
+
+/**
+ * Pantalla de bienvenida de Kairos Code, lista para una sesión nueva.
+ * Con `project` cambia de proyecto; sin él se queda en el último en el que se trabajó.
+ */
+export function openCodeHome(project?: string | null) {
+  const state = useAppStore.getState()
+  if (project !== undefined) state.setCodeProject(project)
+  state.setActiveConversation(null)
+  state.setCurrentView('code')
+}
+
+/**
+ * Cambia de sección. En el chat se abre la última conversación;
+ * Kairos Code empieza siempre en su bienvenida, con el último proyecto ya elegido.
+ */
 export function switchMode(mode: ConversationMode) {
   const state = useAppStore.getState()
+  if (mode === 'code') {
+    openCodeHome()
+    return
+  }
   const active = state.conversations.find((c) => c.id === state.activeConversationId)
   if (!active || (active.mode ?? 'chat') !== mode) {
     const last = state.conversations
@@ -94,4 +117,18 @@ export function switchMode(mode: ConversationMode) {
     state.setActiveConversation(last?.id ?? null)
   }
   state.setCurrentView(mode)
+}
+
+/** Proyectos de Kairos Code (carpetas con sesiones), del más reciente al más antiguo. */
+export function codeProjects(conversations: Conversation[]) {
+  const byPath = new Map<string, { path: string; updatedAt: number; sessions: Conversation[] }>()
+  for (const c of conversations) {
+    if ((c.mode ?? 'chat') !== 'code' || !c.workspace) continue
+    const p = byPath.get(c.workspace) ?? { path: c.workspace, updatedAt: 0, sessions: [] }
+    p.sessions.push(c)
+    p.updatedAt = Math.max(p.updatedAt, c.updatedAt)
+    byPath.set(c.workspace, p)
+  }
+  for (const p of byPath.values()) p.sessions.sort((a, b) => b.updatedAt - a.updatedAt)
+  return [...byPath.values()].sort((a, b) => b.updatedAt - a.updatedAt)
 }

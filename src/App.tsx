@@ -5,6 +5,7 @@ import { useProviders, useSettings } from './hooks'
 import { Sidebar } from './components/layout/Sidebar'
 import { ChatArea } from './components/chat/ChatArea'
 import { Composer } from './components/chat/Composer'
+import { CodeProjectBar } from './components/chat/CodeWelcome'
 import { Onboarding } from './pages/Onboarding'
 import { SettingsPage } from './pages/Settings'
 import { ConnectorsPage } from './pages/Connectors'
@@ -59,6 +60,7 @@ function MainApp() {
                 <SkillsPage />
               ) : (
                 <>
+                  {currentView === 'code' && <CodeProjectBar />}
                   <ChatArea />
                   <Composer />
                 </>

@@ -62,8 +62,6 @@ export function ToolsSettings() {
 
   const tools = [
     { key: 'webTools' as const, icon: Search, title: 'Búsqueda web', description: 'Buscar en internet y leer páginas.' },
-    { key: 'fileTools' as const, icon: FolderOpen, title: 'Archivos', description: 'Listar, leer y escribir archivos dentro de las carpetas autorizadas.' },
-    { key: 'commandTools' as const, icon: Terminal, title: 'Ejecutar comandos', description: 'Ejecutar comandos de terminal en tu Mac.' },
   ]
 
   return (
@@ -111,6 +109,13 @@ export function ToolsSettings() {
           Herramientas integradas
         </h3>
         <p className="text-sm text-text-muted mb-4">Las herramientas MCP se configuran en la pestaña «Servidores MCP».</p>
+        <div className="flex items-start gap-3 p-4 mb-2 bg-surface border border-border rounded-lg text-sm text-text-muted">
+          <Terminal className="h-5 w-5 flex-shrink-0" />
+          <p>
+            <span className="font-medium text-text">Archivos y comandos</span> solo están en Kairos Code, siempre dentro de la carpeta
+            del proyecto. El chat no trabaja con carpetas.
+          </p>
+        </div>
         <div className="space-y-2">
           {tools.map((t) => (
             <div key={t.key} className="flex items-center gap-3 p-4 bg-surface border border-border rounded-lg">
@@ -132,10 +137,10 @@ export function ToolsSettings() {
       <section>
         <h3 className="font-medium text-text mb-1 flex items-center gap-2">
           <FolderOpen className="h-5 w-5" />
-          Carpetas autorizadas
+          Carpetas extra para Kairos Code
         </h3>
         <p className="text-sm text-text-muted mb-4">
-          Las herramientas de archivos solo pueden acceder a estas carpetas (y sus subcarpetas). Los comandos se ejecutan en la primera.
+          La carpeta del proyecto siempre está autorizada. Añade aquí otras a las que Kairos Code también pueda acceder (por ejemplo, una librería compartida).
         </p>
         <div className="space-y-2">
           {folders.length === 0 && (

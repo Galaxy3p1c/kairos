@@ -77,6 +77,9 @@ interface AppState {
   setCurrentView: (view: AppView) => void
   openSettings: (tab?: string) => void
   setActiveConversation: (id: string | null) => void
+  /** Proyecto (carpeta) de Kairos Code en el que se está trabajando; se recuerda entre sesiones. */
+  codeProject: string | null
+  setCodeProject: (path: string | null) => void
   setQuickWindowOpen: (open: boolean) => void
 
   // Providers
@@ -213,7 +216,15 @@ export const useAppStore = create<AppState>()(
       setSidebarWidth: (width) => set({ sidebarWidth: width }),
       setCurrentView: (view) => set({ currentView: view }),
       openSettings: (tab = 'general') => set({ currentView: 'settings', settingsTab: tab }),
-      setActiveConversation: (id) => set({ activeConversationId: id }),
+      setActiveConversation: (id) => {
+        // Abrir una sesión de código hace de su carpeta el proyecto actual.
+        const conv = id ? get().conversations.find((c) => c.id === id) : undefined
+        set(conv?.mode === 'code' && conv.workspace
+          ? { activeConversationId: id, codeProject: conv.workspace }
+          : { activeConversationId: id })
+      },
+      codeProject: null,
+      setCodeProject: (path) => set({ codeProject: path }),
       setQuickWindowOpen: (open) => set({ quickWindowOpen: open }),
 
       // Providers
@@ -394,6 +405,7 @@ export const useAppStore = create<AppState>()(
         sidebarWidth: state.sidebarWidth,
         selectedProviderId: state.selectedProviderId,
         selectedModelId: state.selectedModelId,
+        codeProject: state.codeProject,
         settings: state.settings,
       }),
       // Los ajustes guardados de versiones anteriores no traen los campos nuevos.

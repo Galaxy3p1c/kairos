@@ -8,7 +8,7 @@ import { useAppStore } from '../stores/appStore'
 import { useToastStore } from '../components/ui/Toast'
 import { queryClient } from '../queryClient'
 import { updateSettings, compactConversation, conversationContext, openProjectMemory } from './tauri'
-import { startNewConversation, changeProject } from './newConversation'
+import { startNewConversation, changeProject, chooseCodeProject } from './newConversation'
 import { exportMarkdown, printConversation, removeConversation, renameConversation, togglePin } from './conversationActions'
 import { resendFrom, sendChatMessage } from './sendMessage'
 import type { SettingsUpdate } from '../types'
@@ -32,7 +32,16 @@ export interface SlashCommand {
   optionalArg?: boolean
   /** Solo tiene sentido con una conversación abierta. */
   needsConversation?: boolean
+  /** Solo en Kairos Code (trabaja con la carpeta del proyecto). */
+  codeOnly?: boolean
   run: (arg: string) => unknown
+}
+
+/** ¿Se está en Kairos Code? (la conversación abierta, o la sección si no hay ninguna) */
+const inCode = () => {
+  const st = useAppStore.getState()
+  const c = st.conversations.find((x) => x.id === st.activeConversationId)
+  return c ? c.mode === 'code' : st.currentView === 'code'
 }
 
 const toast = (type: 'success' | 'error' | 'info', title: string, message?: string) =>
@@ -102,8 +111,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     run: () => { startNewConversation().then((c) => c && setTimeout(() => emit('kairos:focus-composer'), 50)) } },
   { name: 'modelo', aliases: ['model'], description: 'Cambiar de modelo o de proveedor', icon: Cpu,
     run: () => emit('kairos:open-model-picker') },
-  { name: 'proyecto', aliases: ['project', 'carpeta'], description: 'Elegir la carpeta del proyecto', icon: FolderOpen, needsConversation: true,
-    run: () => changeProject(activeId()!) },
+  { name: 'proyecto', aliases: ['project', 'carpeta'], description: 'Elegir la carpeta del proyecto', icon: FolderOpen, codeOnly: true,
+    run: () => (activeId() ? changeProject(activeId()!) : chooseCodeProject()) },
   { name: 'renombrar', aliases: ['rename', 'titulo'], description: 'Cambiar el nombre de la conversación', icon: Pencil, needsConversation: true,
     argHint: 'nuevo nombre',
     run: (arg) => (arg.trim() ? renameConversation(activeId()!, arg) : toast('info', 'Escribe el nombre', 'Por ejemplo: /renombrar Viaje a Japón')) },
@@ -194,13 +203,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     } },
   { name: 'cost', aliases: ['uso', 'usage', 'coste'], description: 'Tokens gastados y saldo de tu cuenta', icon: Gauge,
     run: () => emit('kairos:open-usage') },
-  { name: 'init', description: 'Crear KAIROS.md con instrucciones del proyecto (como CLAUDE.md)', icon: Wand2, needsConversation: true,
+  { name: 'init', description: 'Crear KAIROS.md con instrucciones del proyecto (como CLAUDE.md)', icon: Wand2, needsConversation: true, codeOnly: true,
     run: () => {
       const c = useAppStore.getState().conversations.find((x) => x.id === activeId())
       if (!c?.workspace) return toast('info', 'Primero elige el proyecto', 'Usa /proyecto para elegir la carpeta')
       ask(INIT_PROMPT)()
     } },
-  { name: 'memory', aliases: ['memoria'], description: 'Abrir KAIROS.md / CLAUDE.md del proyecto para editarlo', icon: FileText, needsConversation: true,
+  { name: 'memory', aliases: ['memoria'], description: 'Abrir KAIROS.md / CLAUDE.md del proyecto para editarlo', icon: FileText, needsConversation: true, codeOnly: true,
     run: async () => {
       try {
         const path = await openProjectMemory(activeId()!)
@@ -209,9 +218,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         toast('info', typeof e === 'string' ? e : String(e))
       }
     } },
-  { name: 'review', aliases: ['revisar'], description: 'Revisar los cambios pendientes del proyecto', icon: ScanSearch, needsConversation: true,
+  { name: 'review', aliases: ['revisar'], description: 'Revisar los cambios pendientes del proyecto', icon: ScanSearch, needsConversation: true, codeOnly: true,
     run: ask(REVIEW_PROMPT) },
-  { name: 'security-review', aliases: ['seguridad'], description: 'Revisión de seguridad de los cambios pendientes', icon: ShieldCheck, needsConversation: true,
+  { name: 'security-review', aliases: ['seguridad'], description: 'Revisión de seguridad de los cambios pendientes', icon: ShieldCheck, needsConversation: true, codeOnly: true,
     run: ask(SECURITY_PROMPT) },
   { name: 'resume', aliases: ['reanudar', 'buscar'], description: 'Buscar y retomar una conversación anterior', icon: Search,
     run: () => {
@@ -292,7 +301,7 @@ export function findCommand(name: string): SlashCommand | undefined {
 /** Comandos que coinciden con lo escrito: primero los que empiezan igual. */
 export function matchCommands(query: string, hasConversation: boolean): SlashCommand[] {
   const q = query.toLowerCase()
-  const usable = SLASH_COMMANDS.filter((c) => hasConversation || !c.needsConversation)
+  const usable = SLASH_COMMANDS.filter((c) => (hasConversation || !c.needsConversation) && (!c.codeOnly || inCode()))
   if (!q) return usable
   const score = (c: SlashCommand) => {
     const aliases = c.aliases ?? []
@@ -315,6 +324,10 @@ export function runCommandText(text: string, hasConversation: boolean): boolean 
   if (!m) return false
   const cmd = findCommand(m[1])
   if (!cmd) return false
+  if (cmd.codeOnly && !inCode()) {
+    toast('info', `/${cmd.name} es de Kairos Code`, 'El chat no trabaja con carpetas: ábrelo en Kairos Code')
+    return true
+  }
   if (cmd.needsConversation && !hasConversation) {
     toast('info', `/${cmd.name} necesita una conversación abierta`)
     return true

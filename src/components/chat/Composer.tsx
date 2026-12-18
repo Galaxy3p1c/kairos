@@ -23,7 +23,7 @@ interface SlashOption {
   icon: LucideIcon
   apply: () => void
 }
-import { changeProject, pickProjectFolder, folderName } from '../../utils/newConversation'
+import { changeProject, chooseCodeProject, folderName } from '../../utils/newConversation'
 import { Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
 import { cancelStream, listWorkspaceFiles, readWorkspaceFile } from '../../utils/tauri'
@@ -63,13 +63,17 @@ export function Composer() {
   const isDictating = dictation === 'recording'
   const [showAttachments, setShowAttachments] = useState(false)
   const [textareaHeight, setTextareaHeight] = useState(MIN_HEIGHT)
-  const [pendingWorkspace, setPendingWorkspace] = useState<string | null>(null)
+  // Sin conversación abierta: en Kairos Code se trabaja en el proyecto actual; el chat no usa carpetas.
+  const viewIsCode = useAppStore((s) => s.currentView === 'code')
+  const codeProject = useAppStore((s) => s.codeProject)
+  const pendingWorkspace = viewIsCode ? codeProject : null
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLTextAreaElement>(null)
 
   // Autocompletado al escribir «/»: comandos de Kairos, sus opciones y skills.
   const activeConv = conversations.find((c) => c.id === activeConversationId)
-  const { skills } = useSkills(activeConv ? activeConv.workspace : pendingWorkspace)
+  const activeWorkspace = activeConv ? (activeConv.mode === 'code' ? activeConv.workspace ?? null : null) : pendingWorkspace
+  const { skills } = useSkills(activeWorkspace)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
   const slashListRef = useRef<HTMLDivElement>(null)
@@ -197,8 +201,6 @@ export function Composer() {
     if (!sent) {
       setContent(messageContent)
       setAttachments(messageAttachments)
-    } else if (!activeConversationId) {
-      setPendingWorkspace(null)
     }
   }
 
@@ -223,11 +225,11 @@ export function Composer() {
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const mentionMatch = /(^|\s)@([^\s@]*)$/.exec(content.slice(0, cursor))
-  const mentionQuery = activeConv?.workspace && mentionMatch ? mentionMatch[2] : undefined
+  const mentionQuery = activeConv?.mode === 'code' && activeConv.workspace && mentionMatch ? mentionMatch[2] : undefined
   const { data: projectFiles = [] } = useQuery({
     queryKey: ['workspace-files', activeConversationId, activeConv?.workspace],
     queryFn: () => listWorkspaceFiles(activeConversationId!),
-    enabled: !!activeConversationId && !!activeConv?.workspace && mentionQuery !== undefined,
+    enabled: !!activeConversationId && activeConv?.mode === 'code' && !!activeConv.workspace && mentionQuery !== undefined,
     staleTime: 30_000,
   })
   const mentionOptions = mentionQuery !== undefined
@@ -477,14 +479,11 @@ export function Composer() {
   const workspace = conversation ? conversation.workspace : pendingWorkspace
   const visionWarning = attachments.some((a) => isImage(a.mimeType)) && modelSeesImages(modelId) === false
   const showQueuedChip = !!queued && (queued.conversationId ?? null) === (activeConversationId ?? null)
-  const isCode = (conversation?.mode ?? (useAppStore.getState().currentView === 'code' ? 'code' : 'chat')) === 'code'
+  const isCode = (conversation?.mode ?? (viewIsCode ? 'code' : 'chat')) === 'code'
 
   const chooseProject = async () => {
     if (activeConversationId) await changeProject(activeConversationId)
-    else {
-      const folder = await pickProjectFolder()
-      if (folder) setPendingWorkspace(folder)
-    }
+    else await chooseCodeProject()
   }
 
   const textareaClass = 'block w-full bg-transparent resize-none border-0 outline-none focus-visible:outline-none focus-visible:shadow-none text-text placeholder:text-text-muted text-[length:var(--chat-font-size,15px)] leading-6 py-2 px-1 font-sans'
@@ -779,6 +778,7 @@ export function Composer() {
 
         {/* Barra inferior: proyecto, proveedor y modelo */}
         <div className="flex items-center gap-1 mt-2 px-1 text-xs text-text-muted min-h-[28px]">
+          {isCode && (
           <button
             onClick={chooseProject}
             disabled={isStreaming}
@@ -791,6 +791,7 @@ export function Composer() {
             <FolderOpen className="h-3.5 w-3.5 flex-shrink-0" />
             <span className="truncate">{workspace ? folderName(workspace) : 'Elegir proyecto'}</span>
           </button>
+          )}
           <ModelPicker providerId={provider?.id ?? null} modelId={modelId ?? null} disabled={isStreaming} />
           <PromptTemplates current={content} disabled={isStreaming} />
           <span className="ml-auto flex items-center gap-2 px-1">

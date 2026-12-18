@@ -5,7 +5,7 @@ import { cn, formatRelativeTime } from '../../utils/helpers'
 import { Button, Input } from '../ui'
 import { useAppStore } from '../../stores/appStore'
 import { useConversations, useSettings } from '../../hooks'
-import { startNewConversation, switchMode, folderName } from '../../utils/newConversation'
+import { startNewConversation, switchMode, folderName, openCodeHome, codeProjects, chooseCodeProject } from '../../utils/newConversation'
 import { KairosWordmark } from '../brand/Logo'
 import { UserAvatar } from '../profile/UserAvatar'
 import { useQuery } from '@tanstack/react-query'
@@ -67,6 +67,21 @@ export function Sidebar() {
   const pinnedConversations = filteredConversations.filter((c) => !c.archivedAt && c.pinned)
   const recentConversations = filteredConversations.filter((c) => !c.archivedAt && !c.pinned)
   const archivedConversations = filteredConversations.filter((c) => c.archivedAt)
+
+  // Kairos Code: las sesiones van agrupadas por proyecto (carpeta), el actual primero.
+  const codeProject = useAppStore((s) => s.codeProject)
+  const byProject = mode === 'code' && !q
+  const projects = byProject
+    ? codeProjects(filteredConversations.filter((c) => !c.archivedAt))
+    : []
+  if (byProject && codeProject) {
+    const i = projects.findIndex((p) => p.path === codeProject)
+    if (i > 0) projects.unshift(...projects.splice(i, 1))
+    else if (i < 0) projects.unshift({ path: codeProject, updatedAt: 0, sessions: [] })
+  }
+  const looseSessions = byProject ? recentConversations.filter((c) => !c.workspace) : []
+  const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({})
+  const isProjectOpen = (path: string) => openProjects[path] ?? path === codeProject
 
   const handleResize = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -152,7 +167,7 @@ export function Sidebar() {
         <Button
           variant="primary"
           className="w-full justify-start gap-3"
-          onClick={() => startNewConversation({ mode })}
+          onClick={() => (mode === 'code' ? openCodeHome() : startNewConversation({ mode }))}
         >
           <Plus className="h-5 w-5" />
           <span>{mode === 'code' ? 'Nueva sesión de código' : 'Nueva conversación'}</span>
@@ -186,15 +201,109 @@ export function Sidebar() {
             <p className="text-sm">{searching || searchQuery.trim() !== debounced ? 'Buscando…' : 'Sin resultados'}</p>
             <p className="text-xs mt-1">Se busca en los títulos y en el texto de los mensajes</p>
           </div>
-        ) : recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
+        ) : projects.length === 0 && recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4 text-text-muted">
             <MessageSquare className="h-12 w-12 mb-4 opacity-50" />
             <p className="text-sm">{mode === 'code' ? 'No hay sesiones de código' : 'No hay conversaciones aún'}</p>
             <p className="text-xs mt-1">{mode === 'code' ? 'Abre un proyecto para empezar' : 'Haz clic en «Nueva conversación» para empezar'}</p>
+            {mode === 'code' && (
+              <Button variant="secondary" size="sm" className="mt-3" onClick={() => chooseCodeProject().then((f) => f && openCodeHome())}>
+                <FolderOpen className="h-4 w-4 mr-1.5" /> Abrir proyecto
+              </Button>
+            )}
           </div>
         ) : (
           <>
-            {pinnedConversations.length > 0 && (
+            {byProject && (
+              <div className="mb-4">
+                <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span className="flex-1">Proyectos ({projects.length})</span>
+                  <button
+                    onClick={() => chooseCodeProject().then((f) => f && openCodeHome())}
+                    className="p-0.5 rounded hover:bg-surface-elevated hover:text-text transition-colors"
+                    aria-label="Abrir otro proyecto"
+                    title="Abrir otro proyecto"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <ul className="space-y-0.5" role="list">
+                  {projects.map((p) => {
+                    const open = isProjectOpen(p.path)
+                    const current = p.path === codeProject
+                    const sessions = [...p.sessions].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+                    return (
+                      <li key={p.path}>
+                        <div
+                          className={cn(
+                            'group flex items-center gap-1.5 rounded-lg pl-1.5 pr-1 py-1.5 text-sm transition-colors',
+                            current ? 'text-text' : 'text-text-muted hover:text-text'
+                          )}
+                        >
+                          <button
+                            onClick={() => setOpenProjects((prev) => ({ ...prev, [p.path]: !open }))}
+                            className="flex flex-1 min-w-0 items-center gap-1.5 text-left"
+                            aria-expanded={open}
+                            title={p.path}
+                          >
+                            {open ? <ChevronDown className="h-3.5 w-3.5 flex-shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 flex-shrink-0" />}
+                            <FolderOpen className={cn('h-4 w-4 flex-shrink-0', current && 'text-accent')} />
+                            <span className={cn('truncate', current && 'font-medium')}>{folderName(p.path)}</span>
+                            <span className="text-xs text-text-muted flex-shrink-0">{p.sessions.length}</span>
+                          </button>
+                          <button
+                            onClick={() => openCodeHome(p.path)}
+                            className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-surface-elevated text-text-muted hover:text-text transition"
+                            aria-label={`Nueva sesión en ${folderName(p.path)}`}
+                            title="Nueva sesión en este proyecto"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        {open && (
+                          <ul className="space-y-1 ml-3 pl-2 border-l border-border" role="list">
+                            {sessions.length === 0 && (
+                              <li className="px-3 py-1.5 text-xs text-text-muted">Sin sesiones todavía</li>
+                            )}
+                            {sessions.map((conv) => (
+                              <ConversationItem
+                                key={conv.id}
+                                conversation={{ ...conv, workspace: null }}
+                                isActive={activeConversationId === conv.id}
+                                onClick={() => { setActiveConversation(conv.id); setCurrentView(mode) }}
+                                onArchive={() => archiveConversation(conv.id)}
+                              />
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {byProject && looseSessions.length > 0 && (
+              <div className="mb-4">
+                <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
+                  Sin proyecto ({looseSessions.length})
+                </div>
+                <ul className="space-y-1" role="list">
+                  {looseSessions.map((conv) => (
+                    <ConversationItem
+                      key={conv.id}
+                      conversation={conv}
+                      isActive={activeConversationId === conv.id}
+                      onClick={() => { setActiveConversation(conv.id); setCurrentView(mode) }}
+                      onArchive={() => archiveConversation(conv.id)}
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {!byProject && pinnedConversations.length > 0 && (
               <div className="mb-4">
                 <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
                   <Pin className="h-3.5 w-3.5" />
@@ -213,7 +322,7 @@ export function Sidebar() {
                 </ul>
               </div>
             )}
-            {recentConversations.length > 0 && (
+            {!byProject && recentConversations.length > 0 && (
               <div className="mb-4">
                 <button
                   onClick={() => setExpandedFolders((prev) => ({ ...prev, recent: !prev.recent }))}
@@ -340,6 +449,7 @@ interface ConversationItemProps {
     archivedAt?: number
     pinned?: boolean
     workspace?: string | null
+    mode?: string
   }
   isActive: boolean
   onClick: () => void
@@ -421,7 +531,7 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
                 <span className="truncate">{conversation.title || 'Nueva conversación'}</span>
               </p>
               <p className="text-xs text-text-muted truncate mt-0.5 flex items-center gap-1">
-                {conversation.workspace && (
+                {conversation.mode === 'code' && conversation.workspace && (
                   <>
                     <FolderOpen className="h-3 w-3 flex-shrink-0" />
                     <span className="truncate">{folderName(conversation.workspace)}</span>

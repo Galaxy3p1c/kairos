@@ -1052,21 +1052,22 @@ async fn run_turn(
     cancel: &Notify,
 ) -> Result<Message, String> {
     let mut settings = settings::load(state).await.unwrap_or_default();
+    // Archivos y comandos son cosa de Kairos Code: el chat no trabaja con carpetas
+    // (aunque una conversación antigua tuviera una elegida).
+    let is_code = prepared.mode == "code";
+    let workspace = if is_code { prepared.workspace.clone() } else { None };
+    settings.file_tools = is_code;
+    settings.command_tools = is_code;
     // La carpeta del proyecto queda autorizada y es la carpeta de trabajo de los comandos.
-    if let Some(ws) = &prepared.workspace {
+    if let Some(ws) = &workspace {
         settings.tool_folders.retain(|f| f != ws);
         settings.tool_folders.insert(0, ws.clone());
-    }
-    let is_code = prepared.mode == "code";
-    if is_code {
-        settings.file_tools = true;
-        settings.command_tools = true;
     }
     let mode = PermissionMode::parse(&settings.tool_permission);
     let mut tools = state.tools.available(&settings).await;
 
     // Skills: nombre y descripción en el system prompt; el contenido se carga con use_skill.
-    let skill_list = skills::discover(&state.skills_dir, prepared.workspace.as_deref(), &settings.disabled_skills);
+    let skill_list = skills::discover(&state.skills_dir, workspace.as_deref(), &settings.disabled_skills);
     let skills_note = skills::system_note(&skill_list);
     if skills_note.is_some() {
         for spec in skills::specs() {
@@ -1086,7 +1087,7 @@ async fn run_turn(
     request.tools = tools.specs.clone();
     if !tools.specs.is_empty() {
         let mut note = tools_system_note(&settings, &tools);
-        if let Some(ws) = &prepared.workspace {
+        if let Some(ws) = &workspace {
             note.push_str(&format!(
                 " El usuario está trabajando en el proyecto de la carpeta {ws}; las rutas relativas que mencione se refieren a ella y los comandos se ejecutan ahí."
             ));
@@ -1109,7 +1110,7 @@ async fn run_turn(
         });
     }
 
-    if let Some(ws) = &prepared.workspace {
+    if let Some(ws) = &workspace {
         if let Some((file, text)) = project_memory(std::path::Path::new(ws)) {
             let note = format!(
                 "Instrucciones del proyecto (archivo {file} de la carpeta del proyecto; síguelas):\n\n{text}"
