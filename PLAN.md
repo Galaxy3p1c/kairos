@@ -142,7 +142,7 @@ Basado en la skill caveman («di menos, lee menos»):
   - Animación fluida a los fps de la pantalla: giro animado, pupilas que se deslizan, inclina la cabeza hacia el cursor, se balancea al andar, se inclina al escribir y da un saltito al aterrizar.
   - Respeta «reducir movimiento» del sistema (no anda ni se anima).
 
-## Siguiente (en curso)
+## 0.1.12
 
 - [x] **Kairos Code organizado por proyectos.**
   - La barra lateral agrupa las sesiones por proyecto (carpeta), el actual primero y abierto; «+» en cada proyecto para una sesión nueva en él.
