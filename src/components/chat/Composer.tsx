@@ -29,7 +29,7 @@ import { useAppStore } from '../../stores/appStore'
 import { cancelStream, listWorkspaceFiles, readWorkspaceFile } from '../../utils/tauri'
 import { UsageIndicator } from './UsageIndicator'
 import { ModelPicker } from './ModelPicker'
-import { RavenMascot, mascot, mascotTrick } from '../brand/RavenMascot'
+import { PerchedRaven, mascot, mascotTrick } from '../brand/RavenMascot'
 import { useSkills } from '../../hooks'
 import { useToast } from '../ui/Toast'
 
@@ -648,7 +648,7 @@ export function Composer() {
           )}
         >
           {!mentionOpen && !slashOpen && !dragging && !showQueuedChip && !visionWarning && (
-            <RavenMascot live className="absolute -top-[33px] right-20 w-10 animate-in" />
+            <PerchedRaven className="absolute -top-[33px] left-16 right-16 h-[33px] animate-in" />
           )}
           <Tooltip content="Adjuntar archivo">
             <button

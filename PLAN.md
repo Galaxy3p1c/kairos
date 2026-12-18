@@ -133,6 +133,14 @@ Basado en la skill caveman («di menos, lee menos»):
 - [x] Leer solo lo necesario y no repetir lecturas; sin la llamada extra para el título.
 - [x] Resúmenes de compactación más densos.
 
+## 0.1.11 (en curso)
+
+- [x] **Cuervo posado en la barra de escribir, con más vida.**
+  - Tranquilo: de frente, parpadea y sigue el cursor con los ojos; si el cursor se acerca, se gira a mirarlo.
+  - De vez en cuando se da un paseo por el borde de la barra (de perfil, moviendo las patas).
+  - Mientras Kairos responde: de perfil, escribiendo con una pluma sobre la barra (va dejando tinta).
+  - Respeta «reducir movimiento» del sistema (no anda ni se anima).
+
 ## 0.2.0 (en planificación)
 
 - [ ] **PDF en el chat.**

@@ -418,6 +418,27 @@ body {
 @keyframes raven-px-peck { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(12deg); } }
 @keyframes raven-px-flip { 0% { transform: rotate(0deg) translateY(0); } 50% { transform: rotate(180deg) translateY(2px); } 100% { transform: rotate(360deg) translateY(0); } }
 
+/* --- Posado sobre la barra de escribir --- */
+.raven-perched.raven-mood-idle:not([class*="raven-trick"]) .raven-px-body { animation: raven-px-breathe 3s steps(1) infinite; }
+.raven-front .raven-px-eyes { animation: raven-px-blink-front 4.2s steps(1) infinite; }
+.raven-walking .raven-px-body { animation: raven-px-bob 0.32s steps(1) infinite; }
+.raven-walking .raven-px-wing { animation: none; }
+.raven-px .raven-px-step-a { animation: raven-px-key-a 0.32s steps(1) infinite; }
+.raven-px .raven-px-step-b { animation: raven-px-key-b 0.32s steps(1) infinite; }
+.raven-px .raven-px-quill { transform-box: view-box; animation: raven-px-scribble 0.5s steps(1) infinite; }
+.raven-mood-working .raven-px-quill { animation-duration: 0.9s; }
+.raven-px .raven-px-ink rect { animation: raven-px-ink 1.8s steps(1) infinite; opacity: 0; }
+.raven-px .raven-px-ink rect:nth-child(2) { animation-delay: 0.6s; }
+.raven-px .raven-px-ink rect:nth-child(3) { animation-delay: 1.2s; }
+@keyframes raven-px-blink-front { 0%, 91%, 96%, 100% { transform: scaleY(1); } 93% { transform: scaleY(0.2); } }
+@keyframes raven-px-scribble {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(-1px, 0); }
+  50% { transform: translate(-0.5px, -0.5px); }
+  75% { transform: translate(0.5px, 0); }
+}
+@keyframes raven-px-ink { 0% { opacity: 0; } 20%, 80% { opacity: 0.9; } 100% { opacity: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
   .raven-px * { animation: none !important; }
 }

@@ -31,18 +31,60 @@ const COLORS: Record<string, string> = {
   F: '#3b0764',
 }
 
+/**
+ * El mismo cuervo de frente (para cuando te mira): W blanco de los ojos · L pecho.
+ * Las pupilas se dibujan aparte para que sigan al cursor.
+ */
+const FRONT_SPRITE = `
+......P.P......
+.....PPPPP.....
+....PPPPPPP....
+...PPWWPWWPP...
+...PPWWPWWPP...
+...PPPBBBPPP...
+..DPPPPBPPPPD..
+.DDPPLLLLLPPDD.
+.DDPLLLLLLLPDD.
+.DDPLLLLLLLPDD.
+..DPPLLLLLPPD..
+.....F...F.....
+....FF...FF....
+`
+
+Object.assign(COLORS, { W: '#ede9fe', L: '#a78bfa' })
+
 type Pixel = { x: number; y: number; c: string }
 
-const PIXELS: Pixel[] = SPRITE.trim()
-  .split('\n')
-  .flatMap((row, y) => [...row].map((c, x) => ({ x, y, c })))
-  .filter((p) => p.c in COLORS)
+const parse = (sprite: string): Pixel[] =>
+  sprite
+    .trim()
+    .split('\n')
+    .flatMap((row, y) => [...row].map((c, x) => ({ x, y, c })))
+    .filter((p) => p.c in COLORS)
+
+const PIXELS = parse(SPRITE)
+const FRONT = parse(FRONT_SPRITE)
 
 /** Dibuja una lista de píxeles («x,y,color»). 1.02 para que no se vean costuras al escalar. */
 const px = (list: [number, number, string][], key = '') =>
   list.map(([x, y, fill]) => <rect key={`${key}${x}-${y}`} x={x} y={y} width="1.02" height="1.02" fill={fill} />)
 
-const draw = (filter: (p: Pixel) => boolean) => px(PIXELS.filter(filter).map((p) => [p.x, p.y, COLORS[p.c]]))
+const draw = (filter: (p: Pixel) => boolean, list = PIXELS) => px(list.filter(filter).map((p) => [p.x, p.y, COLORS[p.c]]), list === FRONT ? 'f' : '')
+
+/** Patas al andar (de perfil): dos fotogramas que se alternan. */
+const STEP_A: [number, number, string][] = [[4, 11, '#3b0764'], [8, 11, '#3b0764'], [3, 12, '#3b0764'], [4, 12, '#3b0764'], [8, 12, '#3b0764'], [9, 12, '#3b0764']]
+const STEP_B: [number, number, string][] = [[5, 11, '#3b0764'], [7, 11, '#3b0764'], [5, 12, '#3b0764'], [6, 12, '#3b0764'], [7, 12, '#3b0764'], [8, 12, '#3b0764']]
+
+/** Pluma de escribir que sujeta con el pico; la punta toca el borde de la barra. */
+const QUILL: [number, number, string][] = [
+  [12, 3, '#c4b5fd'], [13, 3, '#c4b5fd'], [12, 4, '#e9d5ff'], [13, 5, '#e2e8f0'], [14, 6, '#e2e8f0'], [14, 7, '#e2e8f0'],
+  [15, 8, '#e2e8f0'], [15, 9, '#e2e8f0'], [16, 10, '#e2e8f0'], [16, 11, '#94a3b8'], [17, 12, '#1e293b'],
+]
+/** Garabatos de tinta que van apareciendo bajo la punta. */
+const INK: [number, number, string][] = [[15, 13, '#a78bfa'], [17, 13, '#a78bfa'], [19, 13, '#a78bfa']]
+
+/** Hacia dónde mira de frente: -1, 0 o 1 en horizontal; 0 (arriba) o 1 (abajo) en vertical. */
+export type Look = { x: -1 | 0 | 1; y: 0 | 1 }
 
 /** Estados de ánimo: los fija la app según lo que esté pasando. */
 export type MascotMood =
@@ -125,8 +167,30 @@ const CONFETTI: [number, number, string][] = [
  * Con `live` reacciona a lo que hace la app (escribir, herramientas, dictado…), duerme si no
  * pasa nada, hace trucos de vez en cuando y tiene algún easter egg (pínchale varias veces).
  */
-export function RavenMascot({ className, mood: forced, live = false }: { className?: string; mood?: MascotMood; live?: boolean }) {
-  const appMood = useMascotMood(live)
+export function RavenMascot({
+  className,
+  mood: forced,
+  live = false,
+  perched = false,
+  view = 'side',
+  facing = 1,
+  walking = false,
+  look = { x: 0, y: 1 },
+}: {
+  className?: string
+  mood?: MascotMood
+  live?: boolean
+  /** Posado sobre la barra de escribir: escribe con pluma en vez de con portátil. */
+  perched?: boolean
+  /** De perfil o de frente (mirándote). */
+  view?: 'side' | 'front'
+  /** De perfil: 1 mira a la derecha, -1 a la izquierda. */
+  facing?: 1 | -1
+  /** Está andando por el borde (mueve las patas). */
+  walking?: boolean
+  look?: Look
+}) {
+  const appMood = useMascotMood(live && !forced)
   const [trick, setTrick] = useState<Trick>(null)
   const [party, setParty] = useState(false)
   const clicks = useRef<number[]>([])
@@ -184,11 +248,23 @@ export function RavenMascot({ className, mood: forced, live = false }: { classNa
   const shown = mood === 'idle' && trick ? trick : null
   const bubble = (shown && BUBBLE[shown]) || BUBBLE[mood] || (trick && ['heart', 'caw', 'wave'].includes(trick) ? BUBBLE[trick] : null)
   const hat = seasonalHat()
+  const front = view === 'front'
+  const busy = mood === 'typing' || mood === 'working'
+  const writing = perched && busy && !walking
 
   return (
     <svg
       viewBox="-3 -6 23 20"
-      className={cn('raven-px overflow-visible select-none', `raven-mood-${mood}`, shown && `raven-trick-${shown}`, live && 'cursor-pointer', className)}
+      className={cn(
+        'raven-px overflow-visible select-none',
+        `raven-mood-${mood}`,
+        shown && `raven-trick-${shown}`,
+        perched && 'raven-perched',
+        front ? 'raven-front' : 'raven-side',
+        walking && 'raven-walking',
+        live && 'cursor-pointer',
+        className
+      )}
       shapeRendering="crispEdges"
       role="img"
       aria-label={MOOD_LABEL[mood]}
@@ -204,28 +280,51 @@ export function RavenMascot({ className, mood: forced, live = false }: { classNa
 
       {mood === 'party' && <g className="raven-px-confetti">{px(CONFETTI, 'cf')}</g>}
 
-      {(mood === 'typing' || mood === 'working') && (
-        <g className="raven-px-laptop">
-          {px(LAPTOP, 'lp')}
-          {/* pantalla encendida */}
-          <rect className="raven-px-screen" x="16.2" y="6.4" width="0.6" height="4" fill="#4ade80" />
+      {front ? (
+        <g className="raven-px-body">
+          {draw((p) => p.c !== 'D' && p.c !== 'W', FRONT)}
+          <g className="raven-px-wing">{draw((p) => p.c === 'D', FRONT)}</g>
+          <g className="raven-px-eye raven-px-eyes">
+            {draw((p) => p.c === 'W', FRONT)}
+            {px([[look.x < 0 ? 5 : 6, 3 + look.y, '#1e0b3a'], [look.x > 0 ? 9 : 8, 3 + look.y, '#1e0b3a']], 'pu')}
+          </g>
+          {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE.map(([x, y, c]) => [x + 3, y, c]), 'cof')}</g>}
+          {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
+        </g>
+      ) : (
+        <g transform={facing < 0 ? 'translate(14 0) scale(-1 1)' : undefined}>
+          {busy && !perched && (
+            <g className="raven-px-laptop">
+              {px(LAPTOP, 'lp')}
+              {/* pantalla encendida */}
+              <rect className="raven-px-screen" x="16.2" y="6.4" width="0.6" height="4" fill="#4ade80" />
+            </g>
+          )}
+          {writing && <g className="raven-px-ink">{px(INK, 'ink')}</g>}
+
+          <g className="raven-px-body">
+            {draw((p) => p.c !== 'D' && p.c !== 'K' && !(walking && p.c === 'F'))}
+            {walking && (
+              <>
+                <g className="raven-px-step-a">{px(STEP_A, 'sa')}</g>
+                <g className="raven-px-step-b">{px(STEP_B, 'sb')}</g>
+              </>
+            )}
+            <g className="raven-px-wing">{draw((p) => p.c === 'D')}</g>
+            <g className="raven-px-eye">{draw((p) => p.c === 'K')}</g>
+            {writing && <g className="raven-px-quill">{px(QUILL, 'q')}</g>}
+            {/* «manos» tecleando */}
+            {busy && !perched && (
+              <g className="raven-px-hands">
+                <g className="raven-px-hand-a">{px([[11, 9, '#6d28d9'], [12, 10, '#6d28d9']], 'ha')}</g>
+                <g className="raven-px-hand-b">{px([[11, 9, '#6d28d9'], [12, 9, '#6d28d9']], 'hb')}</g>
+              </g>
+            )}
+            {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE, 'cof')}</g>}
+            {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
+          </g>
         </g>
       )}
-
-      <g className="raven-px-body">
-        {draw((p) => p.c !== 'D' && p.c !== 'K')}
-        <g className="raven-px-wing">{draw((p) => p.c === 'D')}</g>
-        <g className="raven-px-eye">{draw((p) => p.c === 'K')}</g>
-        {/* «manos» tecleando */}
-        {(mood === 'typing' || mood === 'working') && (
-          <g className="raven-px-hands">
-            <g className="raven-px-hand-a">{px([[11, 9, '#6d28d9'], [12, 10, '#6d28d9']], 'ha')}</g>
-            <g className="raven-px-hand-b">{px([[11, 9, '#6d28d9'], [12, 9, '#6d28d9']], 'hb')}</g>
-          </g>
-        )}
-        {shown === 'coffee' && <g className="raven-px-coffee">{px(COFFEE, 'cof')}</g>}
-        {hat && <g className="raven-px-hat">{px(HATS[hat], 'hat')}</g>}
-      </g>
 
       {bubble && (
         <g className="raven-px-bubble">
@@ -261,7 +360,7 @@ const MOOD_LABEL: Record<MascotMood, string> = {
 }
 
 /** Calcula el ánimo a partir del estado de la app. */
-function useMascotMood(live: boolean): MascotMood {
+export function useMascotMood(live: boolean): MascotMood {
   const streaming = useAppStore((s) => s.isStreaming)
   const approval = useAppStore((s) => !!s.toolApproval)
   const working = useAppStore((s) => s.runningToolIds.length > 0)
@@ -314,6 +413,134 @@ function useMascotMood(live: boolean): MascotMood {
   if (flash) return flash
   if (asleep) return 'sleep'
   return 'idle'
+}
+
+/** Ancho del cuervo posado (px) y velocidad al andar (px por segundo). */
+const PERCH_SIZE = 40
+const WALK_SPEED = 45
+/** A esta distancia del cursor (px) se gira para mirarlo. */
+const NOTICE_DISTANCE = 120
+
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+
+/**
+ * Cuervo posado sobre el borde de la barra de escribir.
+ * - Tranquilo: de frente, parpadea y de vez en cuando se da un paseo por el borde.
+ * - Mientras Kairos responde: de perfil, escribiendo con una pluma sobre la barra.
+ * - Si el cursor se acerca, se gira y lo sigue con la mirada.
+ * Ocupa todo el ancho del borde (`className` lo coloca); solo el cuervo recibe clics.
+ */
+export function PerchedRaven({ className }: { className?: string }) {
+  const mood = useMascotMood(true)
+  const track = useRef<HTMLDivElement>(null)
+  const bird = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const [pos, setPos] = useState<number | null>(null)
+  const [walk, setWalk] = useState<{ ms: number; facing: 1 | -1 } | null>(null)
+  const [facing, setFacing] = useState<1 | -1>(-1)
+  const [near, setNear] = useState(false)
+  const [look, setLook] = useState<Look>({ x: 0, y: 1 })
+
+  // Ancho del borde por el que puede andar.
+  useEffect(() => {
+    const el = track.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    setWidth(el.clientWidth)
+    return () => ro.disconnect()
+  }, [])
+  const max = Math.max(0, width - PERCH_SIZE)
+  // Empieza en el extremo derecho y no se sale si la barra se estrecha.
+  useEffect(() => {
+    if (!width) return
+    setPos((p) => (p == null ? max : Math.min(p, max)))
+  }, [width, max])
+
+  // Sigue al cursor con la mirada y se gira si se acerca.
+  useEffect(() => {
+    let frame = 0
+    let last: PointerEvent | null = null
+    const update = () => {
+      frame = 0
+      const r = bird.current?.getBoundingClientRect()
+      if (!r || !last) return
+      const dx = last.clientX - (r.left + r.width / 2)
+      const dy = last.clientY - (r.top + r.height / 2)
+      setNear(Math.hypot(dx, dy) < NOTICE_DISTANCE)
+      setLook({ x: dx < -12 ? -1 : dx > 12 ? 1 : 0, y: dy > 6 ? 1 : 0 })
+    }
+    const onMove = (e: PointerEvent) => {
+      last = e
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    const onLeave = () => setNear(false)
+    window.addEventListener('pointermove', onMove, { passive: true })
+    document.addEventListener('mouseleave', onLeave)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('pointermove', onMove)
+      document.removeEventListener('mouseleave', onLeave)
+    }
+  }, [])
+
+  // Paseos por el borde cuando no hace nada (ni lo estás mirando).
+  useEffect(() => {
+    if (mood !== 'idle' || near || walk || pos == null || max < 60 || prefersReducedMotion()) return
+    const t = setTimeout(() => {
+      // A un sitio nuevo, al menos a 40 px del actual.
+      let to = Math.round(Math.random() * max)
+      if (Math.abs(to - pos) < 40) to = pos > max / 2 ? Math.max(0, pos - 80) : Math.min(max, pos + 80)
+      const dir: 1 | -1 = to > pos ? 1 : -1
+      setFacing(dir)
+      setWalk({ ms: (Math.abs(to - pos) / WALK_SPEED) * 1000, facing: dir })
+      setPos(to)
+    }, 9_000 + Math.random() * 14_000)
+    return () => clearTimeout(t)
+  }, [mood, near, walk, pos, max])
+
+  // Por si no llega el fin de la transición (pestaña en segundo plano, distancia 0…).
+  useEffect(() => {
+    if (!walk) return
+    const t = setTimeout(() => setWalk(null), walk.ms + 300)
+    return () => clearTimeout(t)
+  }, [walk])
+
+  const busy = mood === 'typing' || mood === 'working'
+  // Al ponerse a escribir mira hacia el texto (a la izquierda).
+  useEffect(() => {
+    if (busy) setFacing(-1)
+  }, [busy])
+
+  const walking = !!walk
+  const view: 'side' | 'front' = walking || (busy && !near) ? 'side' : 'front'
+
+  return (
+    <div ref={track} className={cn('pointer-events-none', className)}>
+      <div
+        ref={bird}
+        className="pointer-events-auto absolute bottom-0 left-0"
+        style={{
+          width: PERCH_SIZE,
+          transform: `translateX(${pos ?? max}px)`,
+          transition: walk ? `transform ${Math.round(walk.ms)}ms linear` : 'none',
+          visibility: width ? 'visible' : 'hidden',
+        }}
+        onTransitionEnd={(e) => e.target === e.currentTarget && setWalk(null)}
+      >
+        <RavenMascot
+          live
+          perched
+          mood={mood}
+          view={view}
+          facing={walk?.facing ?? facing}
+          walking={walking}
+          look={near ? look : { x: 0, y: 1 }}
+          className="w-full"
+        />
+      </div>
+    </div>
+  )
 }
 
 /** Pide a la mascota una reacción (desde cualquier parte de la app). */
