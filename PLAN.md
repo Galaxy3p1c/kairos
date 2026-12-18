@@ -133,7 +133,7 @@ Basado en la skill caveman («di menos, lee menos»):
 - [x] Leer solo lo necesario y no repetir lecturas; sin la llamada extra para el título.
 - [x] Resúmenes de compactación más densos.
 
-### Cuervo (añadido a la 0.1.10)
+## 0.1.11
 
 - [x] **Cuervo posado en la barra de escribir, con más vida.**
   - Tranquilo: de frente, parpadea y sigue el cursor con los ojos; si el cursor se acerca, se gira a mirarlo.
