@@ -34,6 +34,12 @@ Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde 
   Comprobar si el modelo devolvió una respuesta vacía tras la herramienta, y registrar el motivo de fin en el log.
   · Visto: segunda prueba con prompt detallado, 21-12-2026. · Código: el bucle de herramientas en `run_turn` (`src-tauri/src/commands/messages.rs`).
 
+- [ ] **La vista cambia a Chat mientras una sesión de Kairos Code sigue trabajando.**
+  Pasa con ⌘/Ctrl+K (la búsqueda fuerza la vista Chat) y con el clic en «Chat» del menú. El trabajo sigue en la
+  conversación de código (el modo lo decide la conversación, no la vista), pero la pantalla confunde y el composer
+  parece de chat. Mantener la vista de la conversación mientras hay respuesta en curso, y que la búsqueda no cambie de vista.
+  · Visto: vídeo de la segunda prueba, 21-12-2026. · Código: `src/hooks/useShortcuts.ts` (líneas 47 y 90) y `src/components/layout/Sidebar.tsx` (línea 151).
+
 ## Instrucciones al modelo
 
 - [ ] **Pregunta demasiado en decisiones técnicas que podría tomar solo.**
