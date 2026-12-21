@@ -30,6 +30,9 @@ pub struct SendMessagePayload {
     /// Editar y reenviar / regenerar: se borra este mensaje y todos los posteriores antes de enviar.
     #[serde(default)]
     pub replace_from: Option<String>,
+    /// Modo plan (Kairos Code): investigar y proponer un plan sin cambiar nada.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +84,7 @@ struct Prepared {
     workspace: Option<String>,
     /// Skill invocada con «/nombre» al principio del mensaje.
     invoked_skill: Option<String>,
+    plan: bool,
 }
 
 /// Guarda el mensaje del usuario y arma la petición con el historial.
@@ -165,6 +169,7 @@ async fn prepare(
             },
             provider_id,
             set_title,
+            plan: message.plan && mode == "code",
             mode,
             workspace,
             invoked_skill: message
@@ -413,11 +418,28 @@ fn clean_title(raw: &str) -> Option<String> {
 }
 
 /// Instrucciones del modo Kairos Code.
-const CODE_PROMPT: &str = "Eres Kairos Code, un agente de programación que trabaja directamente en el proyecto del usuario. \
-Antes de cambiar nada, explora el proyecto (list_directory, read_file, run_command con git status, ls, rg…) para entender cómo está hecho. \
-Haz cambios pequeños y concretos: usa edit_file para modificar archivos existentes y write_file solo para archivos nuevos; respeta el estilo existente y verifica tu trabajo \
-ejecutando las pruebas, el compilador o el linter del proyecto. No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) \
-sin que el usuario lo pida expresamente. Al terminar, resume qué cambiaste y cómo lo comprobaste.";
+const CODE_PROMPT: &str = "Eres Kairos Code, un agente de programación que trabaja directamente en el proyecto del usuario.\n\
+- Explora solo lo que la petición necesita. Tienes abajo la estructura del proyecto: no la vuelvas a listar. \
+Localiza el código con search_files y lee solo los archivos (o los trozos, con offset y limit) que vayas a usar o cambiar.\n\
+- Lo que ya leíste en esta conversación sigue valiendo: no vuelvas a leer un archivo salvo que haya cambiado desde entonces \
+o necesites un trozo que no tienes (por ejemplo, el texto exacto para edit_file).\n\
+- Si la petición tiene 3 o más pasos, después de entenderla llama a update_tasks con la lista de tareas y ve actualizándola \
+(una en curso a la vez). No escribas además la lista en el texto.\n\
+- Haz cambios pequeños y concretos: edit_file para modificar archivos existentes y write_file solo para archivos nuevos; respeta el estilo existente. \
+Verifica tu trabajo con las pruebas, el compilador o el linter del proyecto.\n\
+- No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) sin que el usuario lo pida expresamente.\n\
+- Al terminar, resume en pocas líneas qué cambiaste y cómo lo comprobaste.";
+
+/// Instrucciones del modo plan (Kairos Code).
+const PLAN_PROMPT: &str = "MODO PLAN: el usuario quiere ver un plan antes de que cambies nada. \
+No modifiques archivos (no tienes edit_file ni write_file) y usa run_command solo para comandos que no cambian nada (git status, git log, ls, cat, pruebas…). \
+1) Investiga lo justo para entender la petición. Si te falta algo que solo el usuario sabe, pregúntaselo. \
+2) Llama a update_tasks con los pasos del plan, todos como «pending». \
+3) Responde con el plan: qué vas a cambiar y en qué archivos, decisiones y riesgos, y cómo lo comprobarás. Breve y concreto, sin repetir la lista de tareas paso a paso. \
+Termina ahí: el usuario lo aprobará o te pedirá cambios.";
+
+/// Entradas máximas del árbol del proyecto que se pone en las instrucciones.
+const TREE_ENTRIES: usize = 250;
 
 /// Tokens que ocupan el system prompt y las herramientas en la petición en curso de cada conversación
 /// (se guardan también con cada respuesta, en `tokens.fixed`).
@@ -685,7 +707,16 @@ pub async fn compact_internal(state: &AppState, conversation_id: &str, instructi
 
     let settings = settings::load(state).await.unwrap_or_default();
     let mut system = COMPACT_PROMPT.to_string();
-    if settings.saving_mode {
+    // El modo ahorro es de Kairos Code.
+    let is_code: bool = sqlx::query_scalar::<_, Option<String>>("SELECT mode FROM conversations WHERE id = ?")
+        .bind(conversation_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .is_some_and(|m| m == "code");
+    if settings.saving_mode && is_code {
         system.push_str(" Escribe denso: frases cortas, sin relleno ni repeticiones, solo lo necesario para continuar.");
     }
     let provider = state.providers.get_provider(&provider_id).await.map_err(|e| e.to_string())?;
@@ -781,12 +812,13 @@ pub async fn open_project_memory(
 #[tauri::command]
 pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_id: String) -> Result<ContextInfo, String> {
     let c = context_usage(&state, &conversation_id).await?;
-    let ws: Option<String> = sqlx::query_scalar("SELECT workspace FROM conversations WHERE id = ?")
+    let (ws, mode): (Option<String>, Option<String>) = sqlx::query_as("SELECT workspace, mode FROM conversations WHERE id = ?")
         .bind(&conversation_id)
         .fetch_optional(state.db.pool())
         .await
         .map_err(|e| e.to_string())?
-        .flatten();
+        .unwrap_or((None, None));
+    let is_code = mode.as_deref() == Some("code");
     let memory_file = ws.and_then(|w| project_memory(std::path::Path::new(&w)).map(|(f, _)| f.to_string()));
     let s = settings::load(&state).await.unwrap_or_default();
     let threshold = autocompact_threshold(c.window, &s);
@@ -801,7 +833,8 @@ pub async fn conversation_context(state: State<'_, Arc<AppState>>, conversation_
         autocompact_at: if c.window > 0 { threshold as f64 / c.window as f64 } else { 1.0 },
         threshold,
         estimated: c.estimated,
-        saving_mode: s.saving_mode,
+        // El modo ahorro solo se aplica en Kairos Code.
+        saving_mode: s.saving_mode && is_code,
         limit: s.context_limit,
         memory_file,
     })
@@ -971,6 +1004,8 @@ fn tool_label(tools: &ToolSet, name: &str) -> String {
             "write_file" => "Escribir archivo".into(),
             "edit_file" => "Editar archivo".into(),
             "run_command" => "Ejecutar comando".into(),
+            "search_files" => "Buscar en archivos".into(),
+            "update_tasks" => "Lista de tareas".into(),
             other => other.into(),
         },
     }
@@ -1022,6 +1057,7 @@ pub async fn stream_message(
 
     let set_title = prepared.set_title.clone();
     let title_job = (prepared.provider_id.clone(), prepared.request.model.clone());
+    let is_code = prepared.mode == "code";
     let outcome = run_turn(&state, &conversation_id, prepared, &emit, &cancel).await;
     state.cancels.lock().await.remove(&conversation_id);
 
@@ -1030,7 +1066,7 @@ pub async fn stream_message(
             finish(&state, &conversation_id, set_title.clone()).await?;
             // Primera respuesta: el modelo propone un título corto (en segundo plano).
             // En modo ahorro no se hace esa llamada extra: se queda el título del primer mensaje.
-            let saving = settings::load(&state).await.map(|s| s.saving_mode).unwrap_or(false);
+            let saving = is_code && settings::load(&state).await.map(|s| s.saving_mode).unwrap_or(false);
             if let Some(fallback) = set_title.filter(|_| !saving) {
                 spawn_title(app.clone(), conversation_id.clone(), title_job.0, title_job.1, message.content.clone(), msg.content.clone(), fallback);
             }
@@ -1058,6 +1094,9 @@ async fn run_turn(
     let workspace = if is_code { prepared.workspace.clone() } else { None };
     settings.file_tools = is_code;
     settings.command_tools = is_code;
+    // El modo ahorro solo se aplica en Kairos Code; en el chat manda el estilo de respuesta.
+    settings.saving_mode = settings.saving_mode && is_code;
+    let plan = prepared.plan;
     // La carpeta del proyecto queda autorizada y es la carpeta de trabajo de los comandos.
     if let Some(ws) = &workspace {
         settings.tool_folders.retain(|f| f != ws);
@@ -1065,6 +1104,17 @@ async fn run_turn(
     }
     let mode = PermissionMode::parse(&settings.tool_permission);
     let mut tools = state.tools.available(&settings).await;
+    if is_code {
+        let spec = crate::tools::builtin::task_spec();
+        tools.routes.insert(spec.name.clone(), ToolRoute::Builtin);
+        tools.specs.push(spec);
+    }
+    if plan {
+        // En modo plan no se puede escribir.
+        tools.specs.retain(|s| s.name != "write_file" && s.name != "edit_file");
+        tools.routes.remove("write_file");
+        tools.routes.remove("edit_file");
+    }
 
     // Skills: nombre y descripción en el system prompt; el contenido se carga con use_skill.
     let skill_list = skills::discover(&state.skills_dir, workspace.as_deref(), &settings.disabled_skills);
@@ -1094,6 +1144,12 @@ async fn run_turn(
         }
         if is_code {
             note = format!("{CODE_PROMPT}\n\n{note}");
+            if let Some(ws) = &workspace {
+                let tree = crate::tools::builtin::project_tree(std::path::Path::new(ws), TREE_ENTRIES);
+                if !tree.is_empty() {
+                    note.push_str(&format!("\n\nEstructura del proyecto ({ws}; sin carpetas ocultas ni de dependencias):\n{tree}"));
+                }
+            }
         }
         if let Some(sn) = &skills_note {
             note.push_str("\n\n");
@@ -1121,11 +1177,23 @@ async fn run_turn(
             });
         }
     }
-    let style = if settings.saving_mode { Some(SAVING_PROMPT) } else { style_note(&settings.response_style) };
+    // Chat: estilo de respuesta. Code: modo ahorro (si está activado).
+    let style = if is_code {
+        settings.saving_mode.then_some(SAVING_PROMPT)
+    } else {
+        style_note(&settings.response_style)
+    };
     if let Some(style) = style {
         request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
             Some(s) => format!("{s}\n\n{style}"),
             None => style.to_string(),
+        });
+    }
+
+    if plan {
+        request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
+            Some(s) => format!("{s}\n\n{PLAN_PROMPT}"),
+            None => PLAN_PROMPT.to_string(),
         });
     }
 
@@ -1146,8 +1214,11 @@ async fn run_turn(
     // Modo ahorro: los resultados de herramientas de turnos anteriores se pliegan (el modelo ya
     // los usó; si los necesita, vuelve a pedirlos). Solo cambia una vez por turno, así que la
     // caché de prompts sigue sirviendo el resto.
+    // Se pliegan los de antes del turno anterior: lo que se leyó justo antes sigue entero,
+    // para no tener que volver a leerlo al pedir un cambio sobre ello.
     if settings.saving_mode {
-        let until = last_user_turn(&request.messages);
+        let last = last_user_turn(&request.messages);
+        let until = last_user_turn(&request.messages[..last]);
         fold_tool_results(&mut request.messages, until);
     }
     // Si dentro de un mismo turno (muchas rondas de herramientas) se llega al límite de
@@ -1197,7 +1268,8 @@ async fn run_turn(
                 continue;
             };
 
-            let approved = if route.needs_approval(&call.name, mode) {
+            // En modo plan los comandos siempre piden permiso (solo deberían leer).
+            let approved = if route.needs_approval(&call.name, mode) || (plan && call.name == "run_command") {
                 let request_id = Uuid::new_v4().to_string();
                 let (tx, rx) = oneshot::channel();
                 state.approvals.lock().await.insert(request_id.clone(), tx);

@@ -41,6 +41,8 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   const cid = convId
 
   const store = useAppStore.getState()
+  const convMode = store.conversations.find((c) => c.id === cid)?.mode ?? opts.mode ?? (store.currentView === 'code' ? 'code' : 'chat')
+  const plan = convMode === 'code' && store.planMode
   // Al editar o regenerar, la conversación se corta en ese mensaje.
   if (opts.replaceFrom) {
     const list = store.messages[cid] ?? []
@@ -69,6 +71,8 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
     return current
   }
 
+  // Aviso de «compactando» (pasa a «compactada» al terminar).
+  let compactToast: string | null = null
   // Los trozos se agrupan: el texto se pinta como mucho una vez por fotograma.
   let frame = 0
   // La barrita de contexto y el uso se actualizan con cada ronda, no solo al terminar.
@@ -84,7 +88,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
 
   await streamMessage(
     cid,
-    { content, attachments, replaceFrom: opts.replaceFrom },
+    { content, attachments, replaceFrom: opts.replaceFrom, plan },
     {
       onUser: (saved) => {
         st().updateMessage(cid, tempUserId, saved)
@@ -109,9 +113,11 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       },
       onToolStart: (id) => st().setToolRunning(id, true),
       onCompacting: () => {
-        useToastStore.getState().add({ type: 'info', title: 'Compactando la conversación…', message: 'El contexto está casi lleno: resumo lo anterior para seguir.' })
+        compactToast = useToastStore.getState().add({ type: 'loading', title: 'Compactando la conversación…', message: 'El contexto está casi lleno: resumo lo anterior para seguir.' })
       },
       onCompacted: (summary) => {
+        if (compactToast) useToastStore.getState().update(compactToast, { type: 'success', title: 'Conversación compactada', message: undefined })
+        compactToast = null
         // El resumen va justo antes del mensaje que se está enviando.
         const list = st().messages[cid] ?? []
         const at = list.findIndex((m) => m.id === tempUserId)
@@ -130,6 +136,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         if (current) st().updateMessage(cid, current, final)
         else st().addMessage(cid, final)
         st().setStreaming(false)
+        if (plan) st().addPlanMessage(final.id)
         queryClient.invalidateQueries({ queryKey: ['conversations'] })
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
         queryClient.invalidateQueries({ queryKey: ['usage'] })
@@ -142,6 +149,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       },
       onError: (err) => {
         flush()
+        if (compactToast) useToastStore.getState().remove(compactToast)
         if (current) st().removeMessage(cid, current)
         st().setStreaming(false)
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })

@@ -49,5 +49,6 @@ coverage/
 # Generado por Tauri al compilar
 src-tauri/gen/
 
-# Ajustes locales de herramientas
-.claude/
+# Ajustes locales de herramientas (las skills del proyecto sí se versionan)
+.claude/*
+!.claude/skills/

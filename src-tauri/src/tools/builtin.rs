@@ -63,11 +63,32 @@ pub fn file_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "read_file",
-            "Lee un archivo de texto. Solo funciona dentro de las carpetas autorizadas.",
+            "Lee un archivo de texto. Solo funciona dentro de las carpetas autorizadas. En archivos grandes, \
+             lee solo el trozo que necesitas con offset y limit (por ejemplo, tras localizarlo con search_files). \
+             No vuelvas a leer un archivo que ya tienes en la conversación salvo que haya cambiado.",
             json!({
                 "type": "object",
-                "properties": { "path": { "type": "string", "description": "Ruta absoluta del archivo" } },
+                "properties": {
+                    "path": { "type": "string", "description": "Ruta absoluta del archivo" },
+                    "offset": { "type": "integer", "description": "Primera línea a leer, contando desde 1 (opcional)" },
+                    "limit": { "type": "integer", "description": "Número máximo de líneas a leer (opcional)" }
+                },
                 "required": ["path"]
+            }),
+        ),
+        spec(
+            "search_files",
+            "Busca un texto o expresión regular en los archivos de una carpeta (como rg/grep) y devuelve ruta:línea: texto. \
+             Ignora .git, node_modules, target, dist y build. Úsala para localizar código antes de leer archivos enteros.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "Expresión regular (sintaxis de Rust regex)" },
+                    "path": { "type": "string", "description": "Carpeta o archivo donde buscar (ruta absoluta)" },
+                    "glob": { "type": "string", "description": "Filtrar por extensión o nombre, p. ej. \"*.tsx\" o \"*.rs\" (opcional)" },
+                    "ignore_case": { "type": "boolean", "description": "Sin distinguir mayúsculas (por defecto false)" }
+                },
+                "required": ["pattern", "path"]
             }),
         ),
         spec(
@@ -98,6 +119,34 @@ pub fn file_specs() -> Vec<ToolSpec> {
             }),
         ),
     ]
+}
+
+/// Lista de tareas del agente: el modelo la manda al empezar un trabajo de varios pasos
+/// y cada vez que cambia el estado de una tarea. Kairos la dibuja; no hace nada más.
+pub fn task_spec() -> ToolSpec {
+    spec(
+        "update_tasks",
+        "Muestra al usuario la lista de tareas de tu trabajo y su estado. Llámala al empezar una petición de 3 o más pasos \
+         (después de entenderla, antes de cambiar nada) y de nuevo cuando una tarea empiece o termine, enviando siempre la lista completa. \
+         Solo una tarea en curso a la vez. No la uses para preguntas o cambios de un solo paso.",
+        json!({
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string", "description": "Tarea, corta y en infinitivo («Añadir el botón de exportar»)" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "done"] }
+                        },
+                        "required": ["title", "status"]
+                    }
+                }
+            },
+            "required": ["tasks"]
+        }),
+    )
 }
 
 pub fn command_specs() -> Vec<ToolSpec> {
@@ -132,7 +181,18 @@ pub async fn execute(client: &reqwest::Client, name: &str, input: &Value, folder
         }
         "fetch_url" => fetch_url(client, str_arg(input, "url")?).await,
         "list_directory" => list_directory(&allowed_path(str_arg(input, "path")?, folders, false)?),
-        "read_file" => read_file(&allowed_path(str_arg(input, "path")?, folders, false)?),
+        "read_file" => read_file(
+            &allowed_path(str_arg(input, "path")?, folders, false)?,
+            input["offset"].as_u64().map(|n| n as usize),
+            input["limit"].as_u64().map(|n| n as usize),
+        ),
+        "search_files" => search_files(
+            &allowed_path(str_arg(input, "path")?, folders, false)?,
+            str_arg(input, "pattern")?,
+            input["glob"].as_str().filter(|g| !g.trim().is_empty()),
+            input["ignore_case"].as_bool().unwrap_or(false),
+        ),
+        "update_tasks" => Ok(task_summary(input)),
         "write_file" | "edit_file" => file_tool(name, input, folders).map(|(out, _)| out),
         "run_command" => {
             let cwd = match input["cwd"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -336,7 +396,7 @@ fn list_directory(path: &Path) -> Result<String> {
     Ok(out)
 }
 
-fn read_file(path: &Path) -> Result<String> {
+fn read_file(path: &Path, offset: Option<usize>, limit: Option<usize>) -> Result<String> {
     let meta = std::fs::metadata(path)?;
     if meta.is_dir() {
         bail!("{} es una carpeta; usa list_directory", path.display());
@@ -346,7 +406,146 @@ fn read_file(path: &Path) -> Result<String> {
     }
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8(bytes).map_err(|_| anyhow!("No es un archivo de texto"))?;
-    Ok(truncate(text, MAX_OUTPUT_CHARS))
+    if offset.is_none() && limit.is_none() {
+        let total = text.lines().count();
+        let out = truncate(text, MAX_OUTPUT_CHARS);
+        return Ok(if out.ends_with("[… salida recortada …]") {
+            format!("{out}\n[El archivo tiene {total} líneas: lee el resto con offset y limit]")
+        } else {
+            out
+        });
+    }
+    Ok(slice_lines(&text, offset.unwrap_or(1), limit))
+}
+
+/// Trozo de un texto por líneas (offset desde 1), con una cabecera que dice qué parte es.
+fn slice_lines(text: &str, offset: usize, limit: Option<usize>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+    let start = offset.max(1).min(total.max(1)) - 1;
+    let end = limit.map_or(total, |l| (start + l.max(1)).min(total));
+    let body = lines.get(start..end).unwrap_or(&[]).join("\n");
+    truncate(format!("[líneas {}-{} de {total}]\n{body}", start + 1, end), MAX_OUTPUT_CHARS)
+}
+
+/// Carpetas que no se recorren al buscar ni al resumir un proyecto.
+pub const SKIP_DIRS: [&str; 12] =
+    [".git", "node_modules", "target", "dist", "build", ".next", ".venv", "venv", "__pycache__", ".turbo", ".cache", "coverage"];
+
+/// ¿Cumple `name` un filtro sencillo tipo «*.rs», «*.{ts,tsx}» o «Cargo.toml»?
+fn glob_match(glob: &str, name: &str) -> bool {
+    let glob = glob.trim().trim_start_matches("**/");
+    if let Some(rest) = glob.strip_prefix("*.") {
+        let exts: Vec<&str> = rest.trim_start_matches('{').trim_end_matches('}').split(',').map(str::trim).collect();
+        return exts.iter().any(|e| name.ends_with(&format!(".{e}")));
+    }
+    if let Some(suffix) = glob.strip_prefix('*') {
+        return name.ends_with(suffix);
+    }
+    name == glob
+}
+
+fn search_files(root: &Path, pattern: &str, glob: Option<&str>, ignore_case: bool) -> Result<String> {
+    const MAX_MATCHES: usize = 200;
+    const MAX_FILES: usize = 20_000;
+    let re = regex::RegexBuilder::new(pattern)
+        .case_insensitive(ignore_case)
+        .build()
+        .with_context(|| format!("Expresión no válida: {pattern}"))?;
+    let mut out = String::new();
+    let mut matches = 0;
+    let mut files = 0;
+    let mut stack = vec![root.to_path_buf()];
+    'walk: while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            let Ok(entries) = std::fs::read_dir(&path) else { continue };
+            let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            children.sort();
+            for child in children.into_iter().rev() {
+                let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if child.is_dir() && SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                stack.push(child);
+            }
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if glob.is_some_and(|g| !glob_match(g, &name)) {
+            continue;
+        }
+        files += 1;
+        if files > MAX_FILES {
+            out.push_str("[… demasiados archivos: acota la carpeta …]\n");
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if meta.len() > 1_000_000 {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue }; // binarios: se saltan
+        let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+        let rel = if rel.is_empty() { path.display().to_string() } else { rel };
+        for (i, line) in text.lines().enumerate() {
+            if re.is_match(line) {
+                let line = line.trim();
+                let line: String = line.chars().take(240).collect();
+                out.push_str(&format!("{rel}:{}: {line}\n", i + 1));
+                matches += 1;
+                if matches >= MAX_MATCHES {
+                    out.push_str(&format!("[… más de {MAX_MATCHES} coincidencias: afina la búsqueda …]\n"));
+                    break 'walk;
+                }
+            }
+        }
+    }
+    if matches == 0 {
+        return Ok(format!("Sin coincidencias de «{pattern}» en {}", root.display()));
+    }
+    Ok(truncate(format!("Rutas relativas a {}\n{out}", root.display()), MAX_OUTPUT_CHARS))
+}
+
+/// Respuesta de update_tasks para el modelo: el estado en una línea.
+fn task_summary(input: &Value) -> String {
+    let tasks = input["tasks"].as_array().cloned().unwrap_or_default();
+    let done = tasks.iter().filter(|t| t["status"] == "done").count();
+    let current = tasks.iter().find(|t| t["status"] == "in_progress").and_then(|t| t["title"].as_str());
+    match current {
+        Some(c) => format!("Lista de tareas mostrada al usuario ({done}/{} hechas; en curso: {c}).", tasks.len()),
+        None => format!("Lista de tareas mostrada al usuario ({done}/{} hechas).", tasks.len()),
+    }
+}
+
+/// Árbol compacto de un proyecto (hasta `max` entradas), para no tener que explorarlo con list_directory.
+pub fn project_tree(root: &Path, max: usize) -> String {
+    fn walk(dir: &Path, depth: usize, prefix: &str, out: &mut Vec<String>, max: usize) {
+        if depth > 3 || out.len() >= max {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut items: Vec<(bool, String, PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned(), e.path()))
+            .filter(|(is_dir, name, _)| !(*is_dir && (SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.'))))
+            .filter(|(_, name, _)| name != ".DS_Store")
+            .collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        for (is_dir, name, path) in items {
+            if out.len() >= max {
+                out.push(format!("{prefix}…"));
+                return;
+            }
+            if is_dir {
+                out.push(format!("{prefix}{name}/"));
+                walk(&path, depth + 1, &format!("{prefix}  "), out, max);
+            } else {
+                out.push(format!("{prefix}{name}"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, "", &mut out, max);
+    out.join("\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -564,5 +763,45 @@ mod tests {
         assert!(out.contains("código de salida: 3"));
         assert!(out.contains("hola"));
         assert!(out.contains("error"));
+    }
+
+    #[test]
+    fn reads_line_ranges() {
+        let text = "a\nb\nc\nd\ne";
+        assert_eq!(slice_lines(text, 2, Some(2)), "[líneas 2-3 de 5]\nb\nc");
+        assert_eq!(slice_lines(text, 4, None), "[líneas 4-5 de 5]\nd\ne");
+        assert_eq!(slice_lines(text, 99, Some(3)), "[líneas 5-5 de 5]\ne");
+    }
+
+    #[test]
+    fn matches_simple_globs() {
+        assert!(glob_match("*.rs", "main.rs"));
+        assert!(glob_match("*.{ts,tsx}", "App.tsx"));
+        assert!(!glob_match("*.ts", "App.tsx"));
+        assert!(glob_match("Cargo.toml", "Cargo.toml"));
+        assert!(glob_match("**/*.md", "README.md"));
+    }
+
+    #[test]
+    fn searches_files_and_skips_dependencies() {
+        let base = std::env::temp_dir().join(format!("kairos-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
+        std::fs::write(base.join("src/app.ts"), "const a = 1\nexport function hola() {}\n").unwrap();
+        std::fs::write(base.join("src/notes.md"), "hola en markdown\n").unwrap();
+        std::fs::write(base.join("node_modules/pkg/index.js"), "function hola() {}\n").unwrap();
+
+        let out = search_files(&base, "hola", None, false).unwrap();
+        assert!(out.contains("app.ts:2:"));
+        assert!(out.contains("notes.md:1:"));
+        assert!(!out.contains("node_modules"));
+
+        let only_ts = search_files(&base, "HOLA", Some("*.ts"), true).unwrap();
+        assert!(only_ts.contains("app.ts:2:") && !only_ts.contains("notes.md"));
+
+        let tree = project_tree(&base, 50);
+        assert!(tree.contains("src/") && tree.contains("app.ts") && !tree.contains("node_modules"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

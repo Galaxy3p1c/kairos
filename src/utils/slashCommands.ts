@@ -2,7 +2,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   Plus, Cpu, FolderOpen, Pencil, Pin, FileDown, Printer, Trash2, BookText, Settings, UserRound,
   KeyRound, Wrench, Keyboard, Plug, Sparkles, Palette, ShieldCheck, Columns3, Type, Bell, Download,
-  RefreshCw, Archive, Gauge, FileText, Search, ScanSearch, Feather, Wand2, Leaf,
+  RefreshCw, Archive, Gauge, FileText, Search, ScanSearch, Feather, Wand2, Leaf, ClipboardList,
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import { useToastStore } from '../components/ui/Toast'
@@ -34,6 +34,8 @@ export interface SlashCommand {
   needsConversation?: boolean
   /** Solo en Kairos Code (trabaja con la carpeta del proyecto). */
   codeOnly?: boolean
+  /** Solo en el chat (en Kairos Code manda el modo ahorro). */
+  chatOnly?: boolean
   run: (arg: string) => unknown
 }
 
@@ -191,7 +193,18 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       if (n < 4000) return toast('info', 'Mínimo 4k tokens')
       return setSetting({ contextLimit: n }, `Límite de contexto: ${fmt(n)} tokens`)
     } },
-  { name: 'ahorro', aliases: ['saving', 'caveman', 'eco'], description: 'Modo ahorro: gastar los mínimos tokens posibles', icon: Leaf,
+  { name: 'plan', description: 'Modo plan: Kairos investiga y propone un plan antes de cambiar nada (Mayús+Tab)', icon: ClipboardList, codeOnly: true,
+    args: [
+      { value: 'si', label: 'Activar' },
+      { value: 'no', label: 'Desactivar' },
+    ],
+    run: (arg) => {
+      const st = useAppStore.getState()
+      const on = ['si', 'sí', 'on', 'true'].includes(arg) ? true : ['no', 'off', 'false'].includes(arg) ? false : !st.planMode
+      st.setPlanMode(on)
+      toast('success', on ? 'Modo plan activado' : 'Modo plan desactivado', on ? 'Kairos propondrá un plan sin cambiar nada' : undefined)
+    } },
+  { name: 'ahorro', aliases: ['saving', 'caveman', 'eco'], description: 'Modo ahorro de Kairos Code: gastar los mínimos tokens posibles', icon: Leaf, codeOnly: true,
     args: [
       { value: 'si', label: 'Activar' },
       { value: 'no', label: 'Desactivar' },
@@ -228,7 +241,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       if (!st.sidebarOpen) st.setSidebarOpen(true)
       setTimeout(() => emit('kairos:focus-search'), 30)
     } },
-  { name: 'estilo', aliases: ['style', 'output-style'], description: 'Cómo te responde Kairos (como los estilos de Claude)', icon: Feather,
+  { name: 'estilo', aliases: ['style', 'output-style'], description: 'Cómo te responde Kairos en el chat', icon: Feather, chatOnly: true,
     args: [
       { value: 'normal', label: 'Normal' },
       { value: 'conciso', label: 'Conciso: directo y breve' },
@@ -301,7 +314,7 @@ export function findCommand(name: string): SlashCommand | undefined {
 /** Comandos que coinciden con lo escrito: primero los que empiezan igual. */
 export function matchCommands(query: string, hasConversation: boolean): SlashCommand[] {
   const q = query.toLowerCase()
-  const usable = SLASH_COMMANDS.filter((c) => (hasConversation || !c.needsConversation) && (!c.codeOnly || inCode()))
+  const usable = SLASH_COMMANDS.filter((c) => (hasConversation || !c.needsConversation) && (!c.codeOnly || inCode()) && (!c.chatOnly || !inCode()))
   if (!q) return usable
   const score = (c: SlashCommand) => {
     const aliases = c.aliases ?? []
@@ -325,7 +338,11 @@ export function runCommandText(text: string, hasConversation: boolean): boolean 
   const cmd = findCommand(m[1])
   if (!cmd) return false
   if (cmd.codeOnly && !inCode()) {
-    toast('info', `/${cmd.name} es de Kairos Code`, 'El chat no trabaja con carpetas: ábrelo en Kairos Code')
+    toast('info', `/${cmd.name} es de Kairos Code`, 'Ábrelo en Kairos Code')
+    return true
+  }
+  if (cmd.chatOnly && inCode()) {
+    toast('info', `/${cmd.name} es del chat`, 'En Kairos Code, usa el modo ahorro (/ahorro)')
     return true
   }
   if (cmd.needsConversation && !hasConversation) {

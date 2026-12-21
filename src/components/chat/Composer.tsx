@@ -2,7 +2,7 @@ import { useRef, useState, useEffect } from 'react'
 import { cn, fileToBase64, getMimeType, isImage, isTextFile } from '../../utils/helpers'
 import {
   Send, Plus, Mic, Loader2, Paperclip, X, ChevronUp, ChevronDown,
-  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload, ListPlus, Clock,
+  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload, ListPlus, Clock, ClipboardList,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { sendChatMessage, sendQueued } from '../../utils/sendMessage'
@@ -271,6 +271,12 @@ export function Composer() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // Mayús+Tab: entrar o salir del modo plan (solo en Kairos Code).
+    if (e.key === 'Tab' && e.shiftKey && !mentionOpen && isCode) {
+      e.preventDefault()
+      togglePlan()
+      return
+    }
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
@@ -480,6 +486,8 @@ export function Composer() {
   const visionWarning = attachments.some((a) => isImage(a.mimeType)) && modelSeesImages(modelId) === false
   const showQueuedChip = !!queued && (queued.conversationId ?? null) === (activeConversationId ?? null)
   const isCode = (conversation?.mode ?? (viewIsCode ? 'code' : 'chat')) === 'code'
+  const planMode = useAppStore((s) => s.planMode)
+  const togglePlan = () => useAppStore.getState().setPlanMode(!useAppStore.getState().planMode)
 
   const chooseProject = async () => {
     if (activeConversationId) await changeProject(activeConversationId)
@@ -679,6 +687,7 @@ export function Composer() {
                 isStreaming
                   ? 'Escribe el siguiente mensaje: se enviará al terminar'
                   : !content && !hasConversation ? 'Escribe un mensaje… (/ para ver los comandos)'
+                  : isCode && planMode ? 'Describe lo que quieres: Kairos propondrá un plan sin cambiar nada'
                   : isCode ? 'Pide un cambio en el proyecto… (@ para mencionar archivos)'
                   : 'Escribe un mensaje…'
               }
@@ -794,14 +803,23 @@ export function Composer() {
           )}
           <ModelPicker providerId={provider?.id ?? null} modelId={modelId ?? null} disabled={isStreaming} />
           <PromptTemplates current={content} disabled={isStreaming} />
-          <span className="ml-auto flex items-center gap-2 px-1">
-            {isStreaming ? (
-              <span className="flex items-center gap-1.5 text-accent">
-                <span className="h-1.5 w-1.5 bg-accent rounded-full animate-pulse" />
-                Generando…
-              </span>
-            ) : null}
-          </span>
+          {isCode && (
+            <Tooltip content={planMode ? 'Modo plan: propone un plan sin cambiar nada (Mayús+Tab para salir)' : 'Modo plan: primero un plan, luego los cambios (Mayús+Tab)'}>
+              <button
+                type="button"
+                onClick={togglePlan}
+                aria-pressed={planMode}
+                className={cn(
+                  'flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors',
+                  planMode ? 'bg-accent/15 text-accent' : 'hover:bg-surface-elevated hover:text-text'
+                )}
+              >
+                <ClipboardList className="h-3.5 w-3.5" />
+                <span>Plan</span>
+              </button>
+            </Tooltip>
+          )}
+          <span className="ml-auto" />
           <ContextMeter conversationId={activeConversationId} />
           <UsageIndicator conversationId={activeConversationId} providerId={provider?.id} />
         </div>

@@ -50,6 +50,12 @@ interface AppState {
   /** Mensaje al que saltar al abrir la conversación (resultados de búsqueda). */
   jumpToMessageId: string | null
   setJumpToMessage: (id: string | null) => void
+  /** Modo plan de Kairos Code: investiga y propone un plan antes de cambiar nada. */
+  planMode: boolean
+  setPlanMode: (on: boolean) => void
+  /** Respuestas generadas en modo plan (para ofrecer «Ejecutar plan»). */
+  planMessageIds: string[]
+  addPlanMessage: (id: string) => void
   setQueuedMessage: (message: QueuedMessage | null) => void
   /** Herramienta que espera el permiso del usuario. */
   toolApproval: ToolApprovalRequest | null
@@ -194,6 +200,10 @@ export const useAppStore = create<AppState>()(
       queuedMessage: null,
       jumpToMessageId: null,
       setJumpToMessage: (id) => set({ jumpToMessageId: id }),
+      planMode: false,
+      setPlanMode: (on) => set({ planMode: on }),
+      planMessageIds: [],
+      addPlanMessage: (id) => set((s) => ({ planMessageIds: [...s.planMessageIds.slice(-49), id] })),
       setQueuedMessage: (message) => set({ queuedMessage: message }),
       toolApproval: null,
       runningToolIds: [],
@@ -407,6 +417,8 @@ export const useAppStore = create<AppState>()(
         selectedModelId: state.selectedModelId,
         codeProject: state.codeProject,
         settings: state.settings,
+        planMode: state.planMode,
+        planMessageIds: state.planMessageIds,
       }),
       // Los ajustes guardados de versiones anteriores no traen los campos nuevos.
       merge: (persisted, current) => {

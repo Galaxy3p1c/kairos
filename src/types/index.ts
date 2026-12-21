@@ -167,6 +167,8 @@ export interface SendMessage {
   attachments?: Attachment[]
   /** Editar y reenviar / regenerar: borra este mensaje y los posteriores antes de enviar. */
   replaceFrom?: string
+  /** Modo plan (Kairos Code): investigar y proponer sin cambiar nada. */
+  plan?: boolean
 }
 
 export interface PromptTemplate {

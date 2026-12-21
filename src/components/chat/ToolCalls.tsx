@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   Globe, Search, FileText, FilePen, FolderOpen, Terminal, Plug, ChevronDown,
-  Loader2, Check, X, ShieldAlert, ShieldQuestion, Undo2, FileDiff,
+  Loader2, Check, X, ShieldAlert, ShieldQuestion, Undo2, FileDiff, ListChecks,
 } from 'lucide-react'
 import { DiffView, diffStats } from './DiffView'
 import { useToast } from '../ui/Toast'
@@ -19,6 +19,8 @@ const TOOL_INFO: Record<string, { label: string; icon: typeof Globe }> = {
   write_file: { label: 'Escribir archivo', icon: FilePen },
   edit_file: { label: 'Editar archivo', icon: FileDiff },
   run_command: { label: 'Ejecutar comando', icon: Terminal },
+  search_files: { label: 'Buscar en archivos', icon: Search },
+  update_tasks: { label: 'Lista de tareas', icon: ListChecks },
 }
 
 export function toolInfo(name: string) {
@@ -32,7 +34,7 @@ export function toolInfo(name: string) {
 /** Resumen de una línea de los argumentos (la consulta, la ruta, el comando…). */
 export function inputSummary(input: Record<string, unknown> | undefined): string {
   if (!input) return ''
-  for (const key of ['query', 'command', 'path', 'url']) {
+  for (const key of ['query', 'pattern', 'command', 'path', 'url']) {
     const v = input[key]
     if (typeof v === 'string' && v.trim()) return v
   }

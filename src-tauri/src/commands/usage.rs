@@ -159,6 +159,18 @@ pub async fn get_usage(
     let unpriced = rows.iter().any(|x| x.cost.is_none() && x.usage.total > 0);
     let monthly_limit = settings.monthly_token_limit;
 
+    // El modo ahorro solo se aplica en Kairos Code.
+    let is_code = match &conversation_id {
+        Some(cid) => sqlx::query_scalar::<_, Option<String>>("SELECT mode FROM conversations WHERE id = ?")
+            .bind(cid)
+            .fetch_optional(state.db.pool())
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .is_some_and(|m| m == "code"),
+        None => false,
+    };
     let conversation = match conversation_id {
         Some(cid) => {
             let conv = usage_rows(&state, 0, Some(&cid), &settings.model_prices).await?;
@@ -198,7 +210,7 @@ pub async fn get_usage(
         unpriced,
         conversation,
         month_start: month * 1000,
-        saving_mode: settings.saving_mode,
+        saving_mode: settings.saving_mode && is_code,
     })
 }
 

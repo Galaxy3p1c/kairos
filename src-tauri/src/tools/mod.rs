@@ -56,7 +56,8 @@ impl ToolRoute {
     }
 
     pub fn needs_approval(&self, name: &str, mode: PermissionMode) -> bool {
-        if matches!(self, ToolRoute::Skill) {
+        // Leer skills y dibujar la lista de tareas no tocan nada: nunca piden permiso.
+        if matches!(self, ToolRoute::Skill) || name == "update_tasks" {
             return false;
         }
         match mode {

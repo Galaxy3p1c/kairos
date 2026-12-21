@@ -541,3 +541,85 @@ body.quick-window { overflow: hidden; background: transparent; }
   0%, 40% { background: rgb(var(--color-accent) / 0.16); box-shadow: 0 0 0 2px rgb(var(--color-accent) / 0.45); }
   100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
 }
+
+/* ---------- Estado del agente: texto que brilla mientras trabaja ---------- */
+.shimmer-text {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--color-text-muted)) 0%,
+    rgb(var(--color-text-muted)) 40%,
+    rgb(var(--color-text)) 50%,
+    rgb(var(--color-text-muted)) 60%,
+    rgb(var(--color-text-muted)) 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-sweep 2.2s linear infinite;
+}
+@keyframes shimmer-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+
+/* Tres puntos que laten (indicador de «pensando»). */
+.thinking-dots span {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgb(var(--color-accent));
+  animation: thinking-dot 1.2s ease-in-out infinite;
+}
+.thinking-dots span:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes thinking-dot {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0) scale(0.85); }
+  40% { opacity: 1; transform: translateY(-2px) scale(1); }
+}
+
+/* Lista de tareas: el check se dibuja y el texto se tacha con una línea que crece. */
+.task-check path { stroke-dasharray: 14; stroke-dashoffset: 14; animation: task-draw 320ms var(--motion-ease) forwards; }
+@keyframes task-draw { to { stroke-dashoffset: 0; } }
+.task-done-title {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 55%;
+  background-size: 100% 1px;
+  animation: task-strike 300ms var(--motion-ease);
+}
+@keyframes task-strike { from { background-size: 0% 1px; } to { background-size: 100% 1px; } }
+.task-ring { animation: kairos-spin 2.4s linear infinite; transform-origin: center; }
+.task-row-in { animation: task-row-in 260ms var(--motion-ease) both; }
+@keyframes task-row-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* Iconos que se transforman (copiar → copiado). */
+.morph-icon .morph-a,
+.morph-icon .morph-b {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 180ms var(--motion-ease), transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.morph-icon .morph-b { opacity: 0; transform: scale(0.6) rotate(-20deg); }
+.morph-icon[data-state="on"] .morph-a { opacity: 0; transform: scale(0.6) rotate(20deg); }
+.morph-icon[data-state="on"] .morph-b { opacity: 1; transform: none; }
+.morph-icon .morph-draw { stroke-dasharray: 16; stroke-dashoffset: 16; transition: stroke-dashoffset 320ms var(--motion-ease) 80ms; }
+.morph-icon[data-state="on"] .morph-draw { stroke-dashoffset: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-text { animation: none; color: rgb(var(--color-text-muted)); background: none; }
+  .thinking-dots span, .task-ring, .task-row-in, .task-check path, .task-done-title { animation: none !important; }
+  .task-check path { stroke-dashoffset: 0; }
+  .morph-icon * { transition: none !important; }
+}
+
+/* Avisos: entran deslizando desde la derecha y salen igual. */
+.toast-in { animation: toast-in 280ms var(--motion-ease) both; }
+.toast-out { animation: toast-out 160ms var(--motion-ease) both; }
+@keyframes toast-in { from { opacity: 0; translate: 24px 0; } to { opacity: 1; translate: 0 0; } }
+@keyframes toast-out { to { opacity: 0; translate: 24px 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .toast-in, .toast-out { animation-duration: 1ms; }
+  .toast-item { transition: none !important; }
+}

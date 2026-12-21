@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { createHighlighter } from 'shiki'
 import { copyToClipboard } from '../../utils/helpers'
-import { Copy, Check, Download } from 'lucide-react'
+import { CopyIcon, DownloadIcon } from '../ui/MorphIcons'
 import { Button, Tooltip } from '../ui'
 
 interface CodeBlockProps {
@@ -15,6 +15,7 @@ interface CodeBlockProps {
 export function CodeBlock({ language = 'text', code, filename, showLineNumbers = true, wrap = true }: CodeBlockProps) {
   const [highlighted, setHighlighted] = useState<string>('')
   const [copied, setCopied] = useState(false)
+  const [saved, setSaved] = useState(false)
   const [loading, setLoading] = useState(true)
   const preRef = useRef<HTMLPreElement>(null)
 
@@ -51,6 +52,8 @@ export function CodeBlock({ language = 'text', code, filename, showLineNumbers =
   }
 
   const handleDownload = () => {
+    setSaved(true)
+    setTimeout(() => setSaved(false), 2000)
     const blob = new Blob([code], { type: 'text/plain' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -80,12 +83,12 @@ export function CodeBlock({ language = 'text', code, filename, showLineNumbers =
         <div className="flex items-center gap-1">
           <Tooltip content="Copiar código">
             <Button variant="ghost" size="icon" onClick={handleCopy} className="code-block-copy">
-              {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+              <CopyIcon copied={copied} className={copied ? 'h-4 w-4 text-success' : 'h-4 w-4'} />
             </Button>
           </Tooltip>
           <Tooltip content="Descargar">
             <Button variant="ghost" size="icon" onClick={handleDownload} className="code-block-copy">
-              <Download className="h-4 w-4" />
+              <DownloadIcon done={saved} className={saved ? 'h-4 w-4 text-success' : 'h-4 w-4'} />
             </Button>
           </Tooltip>
         </div>

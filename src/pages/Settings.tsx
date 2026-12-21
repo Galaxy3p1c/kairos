@@ -156,24 +156,6 @@ export function SettingsPage() {
               onChange={(checked) => updateSettings({ notifyOnDone: checked })}
             />
           </div>
-          <div className="rounded-xl border border-accent/30 bg-accent/5 p-4 space-y-2">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="font-medium text-text">Modo ahorro</p>
-                <p className="text-sm text-text-muted">Gasta los mínimos tokens posibles sin perder calidad en el trabajo</p>
-              </div>
-              <Switch
-                checked={settings.savingMode ?? false}
-                onChange={(checked) => updateSettings({ savingMode: checked })}
-              />
-            </div>
-            <ul className="text-xs text-text-muted leading-relaxed list-disc pl-4 space-y-0.5">
-              <li>Respuestas al grano, estilo «caveman»: sin saludos ni relleno; el código, los comandos y los errores, intactos.</li>
-              <li>Los resultados de herramientas de turnos anteriores se pliegan (principio y errores) y las salidas muy largas se recortan.</li>
-              <li>Lee solo lo necesario y no repite lecturas; sin la llamada extra para poner título a los chats.</li>
-              <li>Resúmenes de compactación más densos. Ignora el estilo de respuesta.</li>
-            </ul>
-          </div>
           <div className="flex items-center justify-between">
             <div>
               <p className="font-medium text-text">Compactar automáticamente</p>
@@ -239,8 +221,8 @@ export function SettingsPage() {
           )}
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="font-medium text-text">Estilo de respuesta</p>
-              <p className="text-sm text-text-muted">Cómo te contesta Kairos en todas las conversaciones</p>
+              <p className="font-medium text-text">Estilo de respuesta <span className="ml-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-normal text-text-muted">Kairos Chat</span></p>
+              <p className="text-sm text-text-muted">Cómo te contesta Kairos en el chat. En Kairos Code las respuestas ya son directas; allí el ahorro de tokens lo decide el modo ahorro</p>
             </div>
             <select
               value={settings.responseStyle ?? 'normal'}
@@ -252,6 +234,24 @@ export function SettingsPage() {
               <option value="explicativo">Explicativo</option>
               <option value="formal">Formal</option>
             </select>
+          </div>
+          <div className="rounded-xl border border-accent/30 bg-accent/5 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-medium text-text">Modo ahorro <span className="ml-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-normal text-accent">Kairos Code</span></p>
+                <p className="text-sm text-text-muted">Gasta los mínimos tokens posibles mientras trabaja en tu proyecto, sin perder calidad. No afecta al chat</p>
+              </div>
+              <Switch
+                checked={settings.savingMode ?? false}
+                onChange={(checked) => updateSettings({ savingMode: checked })}
+              />
+            </div>
+            <ul className="text-xs text-text-muted leading-relaxed list-disc pl-4 space-y-0.5">
+              <li>Respuestas al grano, estilo «caveman»: sin saludos ni relleno; el código, los comandos y los errores, intactos.</li>
+              <li>Los resultados de herramientas de turnos anteriores se pliegan (principio y errores) y las salidas muy largas se recortan.</li>
+              <li>Lee solo lo necesario y no repite lecturas; sin la llamada extra para poner título a los chats.</li>
+              <li>Resúmenes de compactación más densos.</li>
+            </ul>
           </div>
           <div className="flex items-center justify-between">
             <div>

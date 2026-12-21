@@ -1,18 +1,21 @@
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { cn, formatCost, formatRelativeTime } from '../../utils/helpers'
-import { Copy, Check, Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown, ArrowDown, FileText } from 'lucide-react'
+import { Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown, ArrowDown, FileText, Play, PencilLine } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { CodeWelcome } from './CodeWelcome'
 import { WelcomeIllustration } from '../brand/Illustrations'
 import { Button, Tooltip } from '../ui'
 import { useAppStore } from '../../stores/appStore'
-import { resendFrom } from '../../utils/sendMessage'
+import { resendFrom, sendChatMessage } from '../../utils/sendMessage'
 import { revertFileChange } from '../../utils/tauri'
 import { useToast } from '../ui/Toast'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { CodeBlock } from './CodeBlock'
 import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
+import { ThinkingIndicator } from './Thinking'
+import { TaskList, tasksFromCall, type Task } from './TaskList'
+import { CopyIcon } from '../ui/MorphIcons'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
 import type { StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
@@ -42,11 +45,15 @@ interface MessageProps {
   turnChanges?: ToolResult[]
   onDelete?: (messageId: string) => void
   onCopy?: (content: string) => void
+  /** Lista de tareas de la respuesta (solo en el mensaje con su última versión). */
+  tasks?: Task[]
+  /** Texto del indicador mientras piensa. */
+  thinkingLabel?: string
 }
 
 export interface TurnTokens { total: number; input: number; cacheRead: number; cost: number | null; rounds: number }
 
-export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy, turnChanges = [], turnTokens }: MessageProps) {
+export function Message({ message, isStreaming, continued, results = {}, onRegenerate, onEdit, onDelete, onCopy, turnChanges = [], turnTokens, tasks, thinkingLabel }: MessageProps) {
   const [showActions, setShowActions] = useState(false)
   const [copied, setCopied] = useState(false)
   const messageRef = useRef<HTMLDivElement>(null)
@@ -83,7 +90,10 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
   const { toolApproval, runningToolIds } = useAppStore()
   const userName = useAppStore((s) => s.settings.userName?.trim())
   const hasText = message.content.trim().length > 0
-  const hasCalls = !!message.toolCalls?.length
+  // update_tasks no se pinta como herramienta: se ve como la lista de tareas.
+  const visibleCalls = (message.toolCalls ?? []).filter((c) => c.name !== 'update_tasks')
+  const hasCalls = visibleCalls.length > 0
+  const hasTasks = !!tasks?.length
 
   const roleColors = {
     user: 'bg-accent/10 border-accent/20',
@@ -152,18 +162,15 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
             onCancel={() => useAppStore.getState().setEditingMessage(null)}
             onSave={(text) => resendFrom(message.id, text)}
           />
-        ) : (hasText || (isUser && !message.attachments?.length) || (isStreaming && !hasCalls) || (isTool && message.toolResults)) && (
+        ) : isStreaming && !hasText && !hasCalls && !hasTasks ? (
+          <ThinkingIndicator label={thinkingLabel} />
+        ) : (hasText || (isUser && !message.attachments?.length) || (isTool && message.toolResults)) && (
           <div
             className={cn('prose prose-sm max-w-none', roleColors[message.role], 'rounded-lg p-4 relative')}
             style={{ fontSize: 'var(--chat-font-size, 15px)' }}
           >
             {isTool && message.toolResults ? (
               <ToolResults results={message.toolResults} />
-            ) : isStreaming && !hasText ? (
-              <div className="flex items-center gap-2 text-text-muted not-prose">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Pensando…</span>
-              </div>
             ) : (
               <>
                 <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
@@ -173,9 +180,13 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
           </div>
         )}
 
+        {hasTasks && (
+          <TaskList tasks={tasks!} live={busy} className={cn(hasText && 'mt-2', hasCalls && 'mb-2')} />
+        )}
+
         {hasCalls && (
-          <div className={cn('space-y-2', hasText && 'mt-2')}>
-            {message.toolCalls!.map((call) => {
+          <div className={cn('space-y-2', hasText && !hasTasks && 'mt-2')}>
+            {visibleCalls.map((call) => {
               const result = results[call.id]
               const status = result
                 ? (result.isError ? 'error' : 'done')
@@ -204,7 +215,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
                 onClick={() => { onCopy?.(message.content); setCopied(true); setTimeout(() => setCopied(false), 2000) }}
                 aria-label="Copiar mensaje"
               >
-                {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+                <CopyIcon copied={copied} className={cn('h-4 w-4', copied && 'text-success')} />
               </Button>
             </Tooltip>
           </div>
@@ -231,7 +242,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
                   onClick={() => { onCopy(message.content); setCopied(true); setTimeout(() => setCopied(false), 2000) }}
                   aria-label="Copiar mensaje"
                 >
-                  {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+                  <CopyIcon copied={copied} className={cn('h-4 w-4', copied && 'text-success')} />
                 </Button>
               </Tooltip>
             )}
@@ -518,6 +529,46 @@ export function ChatArea() {
     }
   }
 
+  // Lista de tareas de cada respuesta: se pinta una sola vez, en el mensaje de su última
+  // actualización (así baja con el trabajo y no se repite).
+  const tasksByMessage: Record<string, Task[]> = {}
+  // Texto del indicador: «Revisando resultados» si en esta respuesta ya se usaron herramientas.
+  const afterTools: Record<string, boolean> = {}
+  {
+    let last: { id: string; tasks: Task[] } | null = null
+    let usedTools = false
+    const flush = () => {
+      if (last) tasksByMessage[last.id] = last.tasks
+      last = null
+      usedTools = false
+    }
+    for (const m of conversationMessages) {
+      if (m.role === 'user' || m.role === 'summary') { flush(); continue }
+      if (m.role !== 'assistant') continue
+      afterTools[m.id] = usedTools
+      const calls = m.toolCalls ?? []
+      if (calls.length) usedTools = true
+      const upd = [...calls].reverse().find((c) => c.name === 'update_tasks')
+      if (upd) {
+        const tasks = tasksFromCall(upd)
+        if (tasks.length) last = { id: m.id, tasks }
+      }
+    }
+    flush()
+  }
+  // Pasos que solo actualizaban la lista de tareas (ya pintada más abajo): no dejan fila vacía.
+  const isHiddenStep = (m: (typeof visibleMessages)[number], i: number) =>
+    m.role === 'assistant' &&
+    visibleMessages[i - 1]?.role === 'assistant' &&
+    !m.content.trim() &&
+    !tasksByMessage[m.id] &&
+    !(isStreaming && streamingMessageId === m.id) &&
+    (m.toolCalls ?? []).every((c) => c.name === 'update_tasks')
+  const planMode = useAppStore((s) => s.planMode)
+  const planMessageIds = useAppStore((s) => s.planMessageIds)
+  const lastVisible = visibleMessages[visibleMessages.length - 1]
+  const showPlanReady = !isStreaming && lastVisible?.role === 'assistant' && planMessageIds.includes(lastVisible.id)
+
   const handleCopy = (content: string) => {
     navigator.clipboard.writeText(content)
     // Toast notification handled by useToast
@@ -578,7 +629,7 @@ export function ChatArea() {
        <div ref={contentRef} className="mx-auto space-y-4" style={{ maxWidth: 'var(--chat-max-width, 48rem)' }}>
         {visibleMessages.map((message, i) => message.role === 'summary' ? (
           <CompactSummary key={message.id} content={message.content} />
-        ) : (
+        ) : isHiddenStep(message, i) ? null : (
           <Message
             key={message.id}
             message={message}
@@ -589,8 +640,12 @@ export function ChatArea() {
             onCopy={handleCopy}
             turnChanges={turnChangesByMessage[message.id]}
             turnTokens={turnTokensByMessage[message.id]}
+            tasks={tasksByMessage[message.id]}
+            thinkingLabel={afterTools[message.id] ? 'Revisando resultados' : planMode && conversation?.mode === 'code' ? 'Planificando' : 'Pensando'}
           />
         ))}
+
+        {showPlanReady && <PlanReadyCard />}
 
         {toolApproval && toolApproval.conversationId === activeConversationId && (
           <ToolApprovalCard request={toolApproval} />
@@ -599,18 +654,8 @@ export function ChatArea() {
         {/* Streaming indicator */}
         {isStreaming && streamingMessageId && !toolApproval && !conversationMessages.some(m => m.id === streamingMessageId) && (
           <div className="flex gap-3 px-4 py-3">
-            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-border-input flex items-center justify-center text-xs font-medium text-text-muted">
-              AI
-            </div>
-            <div className="flex-1">
-              <div className="prose prose-sm max-w-none bg-surface-elevated border border-border rounded-lg p-4">
-                <div className="flex items-center gap-2 text-text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Generando respuesta...</span>
-                  <span className="streaming-cursor" aria-hidden="true" />
-                </div>
-              </div>
-            </div>
+            <KairosMark className="w-8 h-8" />
+            <div className="flex-1 pt-1"><ThinkingIndicator /></div>
           </div>
         )}
 
@@ -628,6 +673,31 @@ export function ChatArea() {
       </div>
 
       {/* Composer will be rendered separately */}
+    </div>
+  )
+}
+
+/** Tras una respuesta en modo plan: ejecutarlo o seguir ajustándolo. */
+function PlanReadyCard() {
+  const run = () => {
+    useAppStore.getState().setPlanMode(false)
+    sendChatMessage({ content: 'Adelante: ejecuta el plan.' })
+  }
+  const refine = () => window.dispatchEvent(new Event('kairos:focus-composer'))
+  return (
+    <div className="ml-[3.75rem] mr-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/30 bg-accent/5 px-4 py-3 animate-in" role="region" aria-label="Plan listo">
+      <div className="mr-auto">
+        <p className="text-sm font-medium text-text">Plan listo</p>
+        <p className="text-xs text-text-muted">Kairos no ha cambiado nada todavía.</p>
+      </div>
+      <Button variant="secondary" size="sm" onClick={refine}>
+        <PencilLine className="h-3.5 w-3.5 mr-1.5" />
+        Seguir ajustando
+      </Button>
+      <Button variant="primary" size="sm" onClick={run}>
+        <Play className="h-3.5 w-3.5 mr-1.5" />
+        Ejecutar plan
+      </Button>
     </div>
   )
 }

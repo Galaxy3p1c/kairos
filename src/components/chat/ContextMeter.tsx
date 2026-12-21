@@ -23,6 +23,8 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
   const ref = useRef<HTMLDivElement>(null)
   const { settings, updateSettings } = useSettings()
   const isStreaming = useAppStore((s) => s.isStreaming)
+  // El modo ahorro es de Kairos Code; en el chat no se ofrece.
+  const isCode = useAppStore((s) => s.conversations.find((c) => c.id === conversationId)?.mode === 'code')
 
   const { data: ctx } = useQuery({
     queryKey: ['context', conversationId ?? null, settings.contextLimit, settings.autocompactPercent, settings.autocompactTokens, settings.autoCompact, settings.savingMode],
@@ -145,7 +147,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
                 : 'Compactar automáticamente está desactivado.'}
           </p>
 
-          <button
+          {isCode && <button
             onClick={() => updateSettings({ savingMode: !settings.savingMode })}
             className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-xs hover:bg-surface transition-colors"
             aria-pressed={!!settings.savingMode}
@@ -158,7 +160,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
             <span className={cn('rounded-full px-2 py-0.5 text-[11px]', settings.savingMode ? 'bg-accent/15 text-accent' : 'bg-surface text-text-muted')}>
               {settings.savingMode ? 'Activado' : 'Desactivado'}
             </span>
-          </button>
+          </button>}
 
           <div className="flex items-center gap-2 border-t border-border pt-3">
             <label className="text-xs text-text-muted" htmlFor="context-limit">Límite</label>

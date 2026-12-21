@@ -1,5 +1,23 @@
 # Plan de Kairos
 
+## 0.1.13
+
+- [x] **Indicador de «pensando» más limpio.** Una sola línea con tres puntos y texto que brilla
+  (sin la burbuja ni el spinner que se repetían en cada ronda de herramientas); dice «Revisando resultados»
+  después de usar herramientas y «Planificando» en modo plan. Fuera el «Generando…» de la barra inferior.
+- [x] **Lista de tareas.** En Kairos Code el modelo llama a `update_tasks` en peticiones de 3 o más pasos;
+  se ve una tarjeta «Tareas» con progreso que se actualiza en su sitio (una sola por respuesta).
+- [x] **Modo plan** (Kairos Code): botón «Plan» en la barra inferior, Mayús+Tab o `/plan`. Investiga sin poder
+  editar archivos (los comandos siempre piden permiso), propone el plan con su lista de tareas y ofrece
+  «Ejecutar plan» o «Seguir ajustando».
+- [x] **Menos lecturas repetidas.** Prompt de Code nuevo (no re-explorar, no releer lo que ya tiene),
+  estructura del proyecto en las instrucciones, `search_files` para localizar código y `read_file` con
+  `offset`/`limit`. En modo ahorro ya no se pliegan los resultados del turno anterior.
+- [x] **Modo ahorro y estilo de respuesta sin pisarse:** el estilo es del chat y el modo ahorro solo de
+  Kairos Code (ajustes, barrita de contexto, `/estilo` y `/ahorro`).
+- [x] Detalles del vídeo: iconos de copiar/descargar que se transforman, avisos apilados con estado de carga.
+- [x] Skills de interfaz del proyecto en `.claude/skills/` (versionadas).
+
 ## 0.1.6 (parche solo para Windows)
 
 - [x] **Windows: que no se abra una terminal al abrir Kairos.**
