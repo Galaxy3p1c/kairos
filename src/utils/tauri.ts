@@ -132,6 +132,7 @@ export type StreamEvent =
       input: Record<string, unknown>
       dangerous: boolean
     }
+  | { type: 'question'; requestId: string; toolCallId: string }
   | { type: 'tool'; message: Message }
   | { type: 'compacting' }
   | { type: 'compacted'; message: Message }
@@ -152,6 +153,7 @@ export async function streamMessage(
     onToolStart?: (toolCallId: string) => void
     onToolApproval?: (request: Extract<StreamEvent, { type: 'toolApproval' }>) => void
     onTool?: (message: Message) => void
+    onQuestion?: (requestId: string, toolCallId: string) => void
     onCompacting?: () => void
     onCompacted?: (message: Message) => void
     onDone: (message: Message) => void
@@ -168,6 +170,7 @@ export async function streamMessage(
     else if (ev.type === 'toolStart') handlers.onToolStart?.(ev.toolCallId)
     else if (ev.type === 'toolApproval') handlers.onToolApproval?.(ev)
     else if (ev.type === 'tool') handlers.onTool?.(ev.message)
+    else if (ev.type === 'question') handlers.onQuestion?.(ev.requestId, ev.toolCallId)
     else if (ev.type === 'compacting') handlers.onCompacting?.()
     else if (ev.type === 'compacted') handlers.onCompacted?.(ev.message)
     else if (ev.type === 'done') { finished = true; handlers.onDone(ev.message) }
@@ -198,6 +201,11 @@ export async function conversationContext(conversationId: string): Promise<impor
 /** /memory: abre KAIROS.md (o CLAUDE.md) del proyecto; lo crea si no existe. */
 export async function openProjectMemory(conversationId: string): Promise<string> {
   return invoke('open_project_memory', { conversationId })
+}
+
+/** Respuesta del usuario a una pregunta del modelo (ask_user). */
+export async function answerQuestion(requestId: string, answer: string): Promise<void> {
+  return invoke('answer_question', { requestId, answer })
 }
 
 export async function respondToolApproval(requestId: string, approved: boolean): Promise<void> {

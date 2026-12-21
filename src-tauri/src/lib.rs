@@ -29,6 +29,8 @@ pub struct AppState {
     pub tools: ToolRegistry,
     /// Peticiones de permiso pendientes: request_id → respuesta.
     pub approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    /// Preguntas del modelo al usuario pendientes (ask_user): request_id → respuesta.
+    pub questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
     /// Respuestas en curso que se pueden detener: conversation_id → aviso.
     pub cancels: Mutex<HashMap<String, Arc<Notify>>>,
     /// Últimos límites de uso informados por cada proveedor (provider_id → límites).
@@ -82,6 +84,7 @@ pub fn run() {
                 keyring,
                 tools,
                 approvals: Mutex::new(HashMap::new()),
+                questions: Mutex::new(HashMap::new()),
                 cancels: Mutex::new(HashMap::new()),
                 rate_limits: Mutex::new(HashMap::new()),
                 skills_dir,
@@ -125,6 +128,7 @@ pub fn run() {
             commands::messages::send_message,
             commands::messages::stream_message,
             commands::messages::respond_tool_approval,
+            commands::messages::answer_question,
             commands::messages::cancel_stream,
             commands::messages::revert_file_change,
             commands::messages::compact_conversation,

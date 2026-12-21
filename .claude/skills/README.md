@@ -20,6 +20,7 @@ el mismo formato que leen Claude Code y la pantalla **Skills** de Kairos.
 | `agent-ui` | Lista de tareas, cascada de trazas, tarjeta de plan, tarjeta de pregunta y documento junto al chat. |
 | `generative-ui` | Tarjetas que el modelo genera: tiempo, conversión, productos, mapa, imagen que se forma, gráfico y tabla. |
 | `content-blocks` | Bloque de código con diff, adjunto, fila, avatares, insignia, teclas, marcador, galería y visor. |
+| `motion-catalog` | Lo visto en beui.dev (texto y números animados, tabs, menús, árbol de archivos, formularios…) y dónde encaja en Kairos. |
 | `ui-effects` | Puntos de semitono, QR con onda, tarjeta que se inclina, sonidos de interfaz, OTP y menú de navegación. |
 
 ## Cómo usarlas

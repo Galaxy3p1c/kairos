@@ -10,6 +10,7 @@ import { startRecording, type Recording } from '../../utils/recorder'
 import { prepareImage, modelSeesImages } from '../../utils/images'
 import { transcribeAudio } from '../../utils/tauri'
 import { PromptTemplates } from './PromptTemplates'
+import { sendAnswer } from './QuestionCard'
 import { ContextMeter } from './ContextMeter'
 import { findCommand, matchCommands, runCommandText } from '../../utils/slashCommands'
 import type { LucideIcon } from 'lucide-react'
@@ -174,6 +175,18 @@ export function Composer() {
     }
     const messageContent = content
     const messageAttachments = [...attachments]
+    // Kairos ha hecho una pregunta en esta conversación: lo escrito es la respuesta.
+    const question = useAppStore.getState().pendingQuestion
+    if (question && question.conversationId === activeConversationId && messageAttachments.length === 0) {
+      setContent('')
+      try {
+        await sendAnswer(messageContent)
+      } catch (e) {
+        setContent(messageContent)
+        toastError('No se pudo enviar la respuesta', typeof e === 'string' ? e : String(e))
+      }
+      return
+    }
     if (useAppStore.getState().isStreaming) {
       // Kairos está respondiendo: a la cola (si ya había algo en cola, se junta).
       const prev = useAppStore.getState().queuedMessage
@@ -487,6 +500,7 @@ export function Composer() {
   const showQueuedChip = !!queued && (queued.conversationId ?? null) === (activeConversationId ?? null)
   const isCode = (conversation?.mode ?? (viewIsCode ? 'code' : 'chat')) === 'code'
   const planMode = useAppStore((s) => s.planMode)
+  const awaitingAnswer = useAppStore((s) => !!s.pendingQuestion && s.pendingQuestion.conversationId === activeConversationId)
   const togglePlan = () => useAppStore.getState().setPlanMode(!useAppStore.getState().planMode)
 
   const chooseProject = async () => {
@@ -684,7 +698,9 @@ export function Composer() {
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={
-                isStreaming
+                awaitingAnswer
+                  ? 'Escribe tu respuesta a la pregunta de Kairos…'
+                  : isStreaming
                   ? 'Escribe el siguiente mensaje: se enviará al terminar'
                   : !content && !hasConversation ? 'Escribe un mensaje… (/ para ver los comandos)'
                   : isCode && planMode ? 'Describe lo que quieres: Kairos propondrá un plan sin cambiar nada'
@@ -746,13 +762,13 @@ export function Composer() {
           </Tooltip>
 
           {isStreaming && canSend && (
-            <Tooltip content="Enviar al terminar (Enter)">
+            <Tooltip content={awaitingAnswer ? 'Responder (Enter)' : 'Enviar al terminar (Enter)'}>
               <button
                 onClick={handleSend}
                 className="h-10 w-10 flex-shrink-0 rounded-xl bg-accent text-on-accent flex items-center justify-center transition-transform active:scale-95"
-                aria-label="Poner en cola para enviar al terminar"
+                aria-label={awaitingAnswer ? 'Enviar la respuesta a Kairos' : 'Poner en cola para enviar al terminar'}
               >
-                <ListPlus className="h-5 w-5" />
+                {awaitingAnswer ? <ArrowUp className="h-5 w-5" strokeWidth={2.5} /> : <ListPlus className="h-5 w-5" />}
               </button>
             </Tooltip>
           )}

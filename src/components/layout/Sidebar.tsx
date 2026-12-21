@@ -564,19 +564,20 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
           <>
             <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null) }} />
             <div
-              className="fixed z-50 w-52 bg-surface-elevated border border-border rounded-lg shadow-xl py-1 animate-in"
+              className="context-menu fixed z-50 w-52 bg-surface-elevated border border-border rounded-lg shadow-xl py-1"
               style={{ left: menu.x, top: menu.y }}
               role="menu"
             >
-              {items.map((it) => (
+              {items.map((it, i) => (
                 <button
                   key={it.label}
                   role="menuitem"
                   onClick={() => { setMenu(null); it.run() }}
                   className={cn(
-                    'w-full px-3 py-2 text-sm flex items-center gap-2.5 text-left',
+                    'context-menu-item w-full px-3 py-2 text-sm flex items-center gap-2.5 text-left',
                     it.danger ? 'text-danger hover:bg-danger/10' : 'text-text hover:bg-accent/10'
                   )}
+                  style={{ animationDelay: `${40 + i * 25}ms` }}
                 >
                   <it.icon className="h-4 w-4" />
                   {it.label}

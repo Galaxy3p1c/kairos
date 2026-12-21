@@ -13,6 +13,12 @@ import type {
 } from '../types'
 
 /** Mensaje en cola (escrito mientras Kairos respondía). */
+export interface PendingQuestion {
+  requestId: string
+  toolCallId: string
+  conversationId: string
+}
+
 export interface QueuedMessage {
   /** null: empezará una conversación nueva. */
   conversationId: string | null
@@ -111,6 +117,9 @@ interface AppState {
   removeMessage: (conversationId: string, messageId: string) => void
   setStreaming: (streaming: boolean, messageId?: string, conversationId?: string) => void
   setToolApproval: (request: ToolApprovalRequest | null) => void
+  /** Pregunta del modelo esperando respuesta (ask_user). */
+  pendingQuestion: PendingQuestion | null
+  setPendingQuestion: (q: PendingQuestion | null) => void
   setToolRunning: (toolCallId: string, running: boolean) => void
   setEditingMessage: (id: string | null) => void
   setPrintConversation: (id: string | null) => void
@@ -206,6 +215,8 @@ export const useAppStore = create<AppState>()(
       addPlanMessage: (id) => set((s) => ({ planMessageIds: [...s.planMessageIds.slice(-49), id] })),
       setQueuedMessage: (message) => set({ queuedMessage: message }),
       toolApproval: null,
+      pendingQuestion: null,
+      setPendingQuestion: (q) => set({ pendingQuestion: q }),
       runningToolIds: [],
       editingMessageId: null,
       printConversationId: null,
@@ -316,7 +327,7 @@ export const useAppStore = create<AppState>()(
               streamingMessageId: messageId || null,
               streamingConversationId: conversationId ?? state.streamingConversationId,
             }
-          : { isStreaming: false, streamingMessageId: null, streamingConversationId: null, toolApproval: null, runningToolIds: [] }),
+          : { isStreaming: false, streamingMessageId: null, streamingConversationId: null, toolApproval: null, pendingQuestion: null, runningToolIds: [] }),
       setToolApproval: (request) => set({ toolApproval: request }),
       setEditingMessage: (id) => set({ editingMessageId: id }),
       setPrintConversation: (id) => set({ printConversationId: id }),

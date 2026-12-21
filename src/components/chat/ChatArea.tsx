@@ -14,8 +14,10 @@ import { CodeBlock } from './CodeBlock'
 import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
 import { ThinkingIndicator } from './Thinking'
+import { QuestionCard } from './QuestionCard'
 import { TaskList, tasksFromCall, type Task } from './TaskList'
 import { CopyIcon } from '../ui/MorphIcons'
+import { RollingNumber } from '../ui/RollingNumber'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
 import type { StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
@@ -91,7 +93,9 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
   const userName = useAppStore((s) => s.settings.userName?.trim())
   const hasText = message.content.trim().length > 0
   // update_tasks no se pinta como herramienta: se ve como la lista de tareas.
-  const visibleCalls = (message.toolCalls ?? []).filter((c) => c.name !== 'update_tasks')
+  // Las preguntas (ask_user) tienen su propia tarjeta.
+  const visibleCalls = (message.toolCalls ?? []).filter((c) => c.name !== 'update_tasks' && c.name !== 'ask_user')
+  const questions = (message.toolCalls ?? []).filter((c) => c.name === 'ask_user')
   const hasCalls = visibleCalls.length > 0
   const hasTasks = !!tasks?.length
 
@@ -143,7 +147,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
                 turnTokens.cost == null ? 'Precio del modelo desconocido: añádelo en Uso y límites' : null,
               ].filter(Boolean).join('\n') || undefined}
             >
-              {turnTokens.total.toLocaleString('es')} tokens
+              <RollingNumber value={turnTokens.total.toLocaleString('es')} /> tokens
               {turnTokens.cost != null && <span className="text-text"> · {formatCost(turnTokens.cost)}</span>}
               {!!turnTokens.cacheRead && (
                 <span className="text-accent"> · {Math.round((turnTokens.cacheRead / Math.max(1, turnTokens.input)) * 100)} % en caché</span>
@@ -162,7 +166,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
             onCancel={() => useAppStore.getState().setEditingMessage(null)}
             onSave={(text) => resendFrom(message.id, text)}
           />
-        ) : isStreaming && !hasText && !hasCalls && !hasTasks ? (
+        ) : isStreaming && !hasText && !hasCalls && !hasTasks && !questions.length ? (
           <ThinkingIndicator label={thinkingLabel} />
         ) : (hasText || (isUser && !message.attachments?.length) || (isTool && message.toolResults)) && (
           <div
@@ -197,6 +201,12 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
                     : 'pending'
               return <ToolCallCard key={call.id} call={call} result={result} status={status} />
             })}
+          </div>
+        )}
+
+        {questions.length > 0 && (
+          <div className={cn('space-y-2', (hasText || hasCalls || hasTasks) && 'mt-2')}>
+            {questions.map((call) => <QuestionCard key={call.id} call={call} result={results[call.id]} />)}
           </div>
         )}
 

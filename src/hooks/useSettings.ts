@@ -63,12 +63,10 @@ export function useSettings() {
   useEffect(() => {
     if (query.data) {
       const theme = query.data.theme
-      if (theme === 'system') {
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-        document.documentElement.setAttribute('data-theme', prefersDark ? 'dark' : 'light')
-      } else {
-        document.documentElement.setAttribute('data-theme', theme)
-      }
+      const next = theme === 'system'
+        ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : theme
+      applyTheme(next)
       // Tamaño de letra y ancho del chat
       const root = document.documentElement.style
       root.setProperty('--chat-font-size', `${query.data.fontSize || 15}px`)
@@ -141,4 +139,37 @@ export function useUpdater() {
 function hexToChannels(hex: string): string {
   const h = hex.replace('#', '')
   return `${parseInt(h.slice(0, 2), 16)} ${parseInt(h.slice(2, 4), 16)} ${parseInt(h.slice(4, 6), 16)}`
+}
+
+/** Último sitio donde se pulsó: el cambio de tema se abre en círculo desde ahí. */
+let lastPointer: { x: number; y: number } | null = null
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', (e) => { lastPointer = { x: e.clientX, y: e.clientY } }, { capture: true, passive: true })
+}
+
+/**
+ * Cambia el tema. Si ya había uno y el sistema lo permite, el nuevo se revela con un
+ * círculo que crece desde donde se pulsó (View Transitions); si no, cambia sin más.
+ */
+function applyTheme(next: string) {
+  const root = document.documentElement
+  const current = root.getAttribute('data-theme')
+  if (current === next) return
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } }
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!current || !doc.startViewTransition || reduced) {
+    root.setAttribute('data-theme', next)
+    return
+  }
+  const { x, y } = lastPointer ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 }
+  const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y))
+  const transition = doc.startViewTransition(() => root.setAttribute('data-theme', next))
+  transition.ready
+    .then(() => {
+      root.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 520, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::view-transition-new(root)' }
+      )
+    })
+    .catch(() => {})
 }

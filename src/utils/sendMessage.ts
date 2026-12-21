@@ -112,6 +112,11 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         notifyIfAway('Kairos necesita tu permiso', req.label)
       },
       onToolStart: (id) => st().setToolRunning(id, true),
+      onQuestion: (requestId, toolCallId) => {
+        st().setPendingQuestion({ requestId, toolCallId, conversationId: cid })
+        notifyIfAway('Kairos te pregunta algo', 'Necesita tu respuesta para seguir')
+        setTimeout(() => window.dispatchEvent(new Event('kairos:focus-composer')), 30)
+      },
       onCompacting: () => {
         compactToast = useToastStore.getState().add({ type: 'loading', title: 'Compactando la conversación…', message: 'El contexto está casi lleno: resumo lo anterior para seguir.' })
       },
@@ -126,6 +131,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       },
       onTool: (saved) => {
         flush()
+        if (saved.toolResults?.some((r) => r.toolCallId === st().pendingQuestion?.toolCallId)) st().setPendingQuestion(null)
         saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
         st().addMessage(cid, saved)
         ensurePlaceholder()

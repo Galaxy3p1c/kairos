@@ -13,8 +13,10 @@ description: >-
 > **Ya hecho en Kairos (0.1.13):** Task List (herramienta `update_tasks` en Kairos Code,
 > `src/components/chat/TaskList.tsx`, se pinta una vez por respuesta en su última versión),
 > texto de estado que brilla (`src/components/chat/Thinking.tsx`) y el modo plan con la
-> tarjeta «Plan listo» (`PlanReadyCard` en `ChatArea.tsx`). Pendiente: cascada de trazas,
-> `propose_plan`/`ask_user` como herramientas y el documento junto al chat.
+> tarjeta «Plan listo» (`PlanReadyCard` en `ChatArea.tsx`). **0.1.14:** Question Card con la
+> herramienta `ask_user` (`QuestionCard.tsx`; pausa la respuesta hasta que el usuario elige una
+> opción o escribe, también desde la barra de mensajes). Pendiente: cascada de trazas,
+> `propose_plan` como herramienta propia y el documento junto al chat.
 
 Lee antes `kairos-ui-base`. Archivos clave: `src/components/chat/ToolCalls.tsx`
 (herramientas, aprobación, deshacer), `ChatArea.tsx`, `CodeWelcome.tsx`,

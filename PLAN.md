@@ -1,5 +1,16 @@
 # Plan de Kairos
 
+## 0.1.14
+
+- [x] **Kairos pregunta en vez de inventar.** Herramienta `ask_user`: cuando le falta información que solo
+  sabe el usuario o la petición es ambigua, pausa la respuesta y muestra una tarjeta «Kairos necesita saber»
+  con opciones y respuesta libre (también se contesta escribiendo en la barra de mensajes). Además, en todas
+  las conversaciones se le pide decir que no sabe algo en vez de suponerlo.
+- [x] Detalles de beui.dev: el estado de «pensando» cambia con efecto *scramble*, los tokens de cada respuesta
+  ruedan como un contador, el cambio de tema se revela en círculo desde donde pulsas, la pestaña activa de
+  Ajustes tiene un fondo que se desliza y el menú contextual de la barra lateral crece desde el puntero.
+- [x] Skill `motion-catalog` con el resto de ideas del vídeo y dónde encajan.
+
 ## 0.1.13
 
 - [x] **Indicador de «pensando» más limpio.** Una sola línea con tres puntos y texto que brilla

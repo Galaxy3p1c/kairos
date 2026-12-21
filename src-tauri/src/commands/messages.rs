@@ -66,6 +66,9 @@ enum StreamEvent {
         input: Value,
         dangerous: bool,
     },
+    /// El modelo pregunta algo al usuario (ask_user) y espera su respuesta.
+    #[serde(rename_all = "camelCase")]
+    Question { request_id: String, tool_call_id: String },
     /// Resultados de una ronda de herramientas (ya guardados).
     Tool { message: Message },
     /// Autocompact: se está resumiendo la conversación antes de enviar.
@@ -423,6 +426,7 @@ const CODE_PROMPT: &str = "Eres Kairos Code, un agente de programación que trab
 Localiza el código con search_files y lee solo los archivos (o los trozos, con offset y limit) que vayas a usar o cambiar.\n\
 - Lo que ya leíste en esta conversación sigue valiendo: no vuelvas a leer un archivo salvo que haya cambiado desde entonces \
 o necesites un trozo que no tienes (por ejemplo, el texto exacto para edit_file).\n\
+- Si te falta información que solo el usuario sabe o la petición es ambigua, pregunta con ask_user antes de hacer cambios; no supongas requisitos, nombres ni datos.\n\
 - Si la petición tiene 3 o más pasos, después de entenderla llama a update_tasks con la lista de tareas y ve actualizándola \
 (una en curso a la vez). No escribas además la lista en el texto.\n\
 - Haz cambios pequeños y concretos: edit_file para modificar archivos existentes y write_file solo para archivos nuevos; respeta el estilo existente. \
@@ -433,10 +437,17 @@ Verifica tu trabajo con las pruebas, el compilador o el linter del proyecto.\n\
 /// Instrucciones del modo plan (Kairos Code).
 const PLAN_PROMPT: &str = "MODO PLAN: el usuario quiere ver un plan antes de que cambies nada. \
 No modifiques archivos (no tienes edit_file ni write_file) y usa run_command solo para comandos que no cambian nada (git status, git log, ls, cat, pruebas…). \
-1) Investiga lo justo para entender la petición. Si te falta algo que solo el usuario sabe, pregúntaselo. \
+1) Investiga lo justo para entender la petición. Si te falta algo que solo el usuario sabe, pregúntaselo con ask_user (no lo supongas). \
 2) Llama a update_tasks con los pasos del plan, todos como «pending». \
 3) Responde con el plan: qué vas a cambiar y en qué archivos, decisiones y riesgos, y cómo lo comprobarás. Breve y concreto, sin repetir la lista de tareas paso a paso. \
 Termina ahí: el usuario lo aprobará o te pedirá cambios.";
+
+/// Para que no se invente las cosas (con y sin la herramienta de preguntar).
+const HONESTY: &str = "No inventes: si no sabes algo o no estás seguro, dilo claramente en vez de suponerlo, \
+y si te falta información que solo el usuario sabe, pregúntasela.";
+const HONESTY_ASK: &str = "No inventes: si no sabes algo o no estás seguro, dilo claramente en vez de suponerlo. \
+Si te falta información que solo el usuario sabe (qué quiere exactamente, datos, nombres, preferencias) o la petición es ambigua, \
+pregúntale con ask_user antes de seguir, en lugar de dar por buena una suposición.";
 
 /// Entradas máximas del árbol del proyecto que se pone en las instrucciones.
 const TREE_ENTRIES: usize = 250;
@@ -1006,6 +1017,7 @@ fn tool_label(tools: &ToolSet, name: &str) -> String {
             "run_command" => "Ejecutar comando".into(),
             "search_files" => "Buscar en archivos".into(),
             "update_tasks" => "Lista de tareas".into(),
+            "ask_user" => "Pregunta".into(),
             other => other.into(),
         },
     }
@@ -1104,6 +1116,13 @@ async fn run_turn(
     }
     let mode = PermissionMode::parse(&settings.tool_permission);
     let mut tools = state.tools.available(&settings).await;
+    // Preguntar al usuario: en Code siempre; en el chat si ya hay herramientas
+    // (algunos modelos locales no admiten herramientas y fallarían).
+    if is_code || !tools.specs.is_empty() {
+        let spec = crate::tools::builtin::ask_spec();
+        tools.routes.insert(spec.name.clone(), ToolRoute::Builtin);
+        tools.specs.push(spec);
+    }
     if is_code {
         let spec = crate::tools::builtin::task_spec();
         tools.routes.insert(spec.name.clone(), ToolRoute::Builtin);
@@ -1189,6 +1208,13 @@ async fn run_turn(
             None => style.to_string(),
         });
     }
+
+    // No inventar: decir que no se sabe o preguntar.
+    let honesty = if tools.routes.contains_key("ask_user") { HONESTY_ASK } else { HONESTY };
+    request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
+        Some(s) => format!("{s}\n\n{honesty}"),
+        None => honesty.to_string(),
+    });
 
     if plan {
         request.system = Some(match request.system.take().filter(|s| !s.trim().is_empty()) {
@@ -1304,6 +1330,28 @@ async fn run_turn(
                 continue;
             }
 
+            if call.name == "ask_user" {
+                let request_id = Uuid::new_v4().to_string();
+                let (tx, rx) = oneshot::channel();
+                state.questions.lock().await.insert(request_id.clone(), tx);
+                emit(StreamEvent::Question { request_id: request_id.clone(), tool_call_id: call.id.clone() });
+                let answer = tokio::select! {
+                    a = rx => a.unwrap_or_default(),
+                    _ = cancel.notified() => {
+                        state.questions.lock().await.remove(&request_id);
+                        return Err("Respuesta detenida".into());
+                    }
+                };
+                let answer = answer.trim().to_string();
+                let content = if answer.is_empty() {
+                    "El usuario no respondió. Sigue sin suponer nada: di qué necesitarías saber.".to_string()
+                } else {
+                    format!("Respuesta del usuario: {answer}")
+                };
+                results.push(ToolResult { tool_call_id: call.id.clone(), name: call.name.clone(), content, is_error: false, change: None });
+                continue;
+            }
+
             emit(StreamEvent::ToolStart { tool_call_id: call.id.clone() });
             let (content, is_error, change) = if matches!(route, ToolRoute::Skill) {
                 match skills::execute(&skill_list, &call.name, &call.input) {
@@ -1355,6 +1403,18 @@ async fn run_turn(
         }
     }
     unreachable!()
+}
+
+/// Respuesta del usuario a una pregunta del modelo (ask_user).
+#[tauri::command]
+pub async fn answer_question(state: State<'_, Arc<AppState>>, request_id: String, answer: String) -> Result<(), String> {
+    match state.questions.lock().await.remove(&request_id) {
+        Some(tx) => {
+            let _ = tx.send(answer);
+            Ok(())
+        }
+        None => Err("Esa pregunta ya no está pendiente".into()),
+    }
 }
 
 /// Respuesta del usuario a una petición de permiso.

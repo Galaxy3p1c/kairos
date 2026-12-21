@@ -149,6 +149,37 @@ pub fn task_spec() -> ToolSpec {
     )
 }
 
+/// Preguntar al usuario en vez de inventar. Kairos pausa la respuesta hasta que contesta.
+pub fn ask_spec() -> ToolSpec {
+    spec(
+        "ask_user",
+        "Pregunta al usuario y espera su respuesta. Úsala cuando te falte información que solo él sabe \
+         (qué quiere exactamente, datos, nombres, rutas, credenciales, preferencias) o cuando haya varias opciones \
+         razonables y elegir mal haga perder trabajo. No inventes ni supongas esos datos: pregunta. \
+         Haz una sola pregunta clara y, si puedes, ofrece de 2 a 4 opciones cortas (el usuario también puede escribir otra respuesta). \
+         No la uses para pedir permiso para usar herramientas, para dudas que puedes resolver tú mirando el proyecto o la web, ni al final de una respuesta.",
+        json!({
+            "type": "object",
+            "properties": {
+                "question": { "type": "string", "description": "La pregunta, en el idioma del usuario" },
+                "options": {
+                    "type": "array",
+                    "description": "Respuestas posibles (opcional, de 2 a 4)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "description": "Respuesta corta" },
+                            "description": { "type": "string", "description": "Qué implica (opcional)" }
+                        },
+                        "required": ["label"]
+                    }
+                }
+            },
+            "required": ["question"]
+        }),
+    )
+}
+
 pub fn command_specs() -> Vec<ToolSpec> {
     vec![spec(
         "run_command",

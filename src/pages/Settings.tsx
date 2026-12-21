@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/utils/helpers'
 import {
   Layout, Palette, Key, Server, Keyboard, Bell, Trash2,
@@ -35,6 +35,13 @@ export function SettingsPage() {
   const { success, error } = useToast()
 
   const [activeTab, setActiveTab] = useState(settingsTab)
+  // Posición del fondo deslizante de la pestaña activa.
+  const navRef = useRef<HTMLElement>(null)
+  const [pill, setPill] = useState<{ top: number; height: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = navRef.current?.querySelector<HTMLElement>(`[data-tab="${activeTab}"]`)
+    if (el) setPill({ top: el.offsetTop, height: el.offsetHeight })
+  }, [activeTab])
   useEffect(() => setActiveTab(settingsTab), [settingsTab])
   const [showAddProvider, setShowAddProvider] = useState(false)
   const [editingProvider, setEditingProvider] = useState<string | null>(null)
@@ -593,16 +600,25 @@ export function SettingsPage() {
         <div className="p-4 border-b border-border">
           <h2 className="font-semibold text-text">Configuración</h2>
         </div>
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav ref={navRef} className="relative flex-1 p-3 space-y-1 overflow-y-auto">
+          {/* Fondo de la pestaña activa: se desliza de una a otra */}
+          {pill && (
+            <span
+              aria-hidden="true"
+              className="absolute left-3 right-3 rounded-lg bg-accent/10 transition-[transform,height] duration-300 motion-reduce:transition-none"
+              style={{ top: 0, height: pill.height, transform: `translateY(${pill.top}px)`, transitionTimingFunction: 'cubic-bezier(0.34, 1.3, 0.64, 1)' }}
+            />
+          )}
           {tabs.map((tab) => (
             <button
               key={tab.id}
+              data-tab={tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={cn(
-                'w-full px-3 py-2.5 rounded-lg text-left transition-all flex items-center gap-3',
+                'relative w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-center gap-3',
                 activeTab === tab.id
-                  ? 'bg-accent/10 text-accent'
-                  : 'text-text-muted hover:bg-surface hover:text-text'
+                  ? 'text-accent'
+                  : 'text-text-muted hover:bg-surface-elevated/60 hover:text-text'
               )}
             >
               <tab.icon className="h-5 w-5 flex-shrink-0" />
