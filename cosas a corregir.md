@@ -1,0 +1,45 @@
+# Cosas a corregir
+
+Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde se vio y dónde está el código.
+
+## Interfaz
+
+- [ ] **El nombre del modelo pisa el botón de al lado.**
+  Con nombres largos («Nemotron 3 Nano Omni 30b A3b Reasoning») el selector se monta sobre «Plantillas».
+  Limitar el ancho del botón entero y cortar con puntos suspensivos.
+  · Visto: prueba de vibe coding, 21-12-2026. · Código: `src/components/chat/ModelPicker.tsx` (línea 73, `max-w-[220px]` solo en el texto).
+
+- [ ] **«22 k este mes» se parte en tres líneas.**
+  El indicador de uso no cabe en la barra inferior y se rompe; debería quedarse en una línea (`whitespace-nowrap`) o acortarse.
+  · Visto: misma prueba. · Código: `src/components/chat/UsageIndicator.tsx` (líneas 245–301).
+
+- [ ] **El mensaje del usuario sale dos veces** (uno sin punto final y otro con punto).
+  Pendiente de confirmar: si el primer envío dio error, el mensaje queda guardado y al reenviar se duplica.
+  Si no hubo error, es un fallo del envío. Revisar qué pasa con el mensaje guardado cuando la respuesta falla.
+  · Visto: prueba de vibe coding. · Código: `src/utils/sendMessage.ts` (`onError`) y `prepare` en `src-tauri/src/commands/messages.rs`.
+
+- [ ] **No aparece «Pensar» con modelos de OpenRouter que razonan pero no están en la lista** (p. ej. Nemotron … Reasoning),
+  aunque su razonamiento sí se muestra («Pensó 11 s»). Usar `supported_parameters` de la lista de modelos de OpenRouter
+  en vez de adivinar por el nombre.
+  · Código: `src/utils/thinking.ts` y `openai_reasons` en `src-tauri/src/providers.rs`.
+
+## Instrucciones al modelo
+
+- [ ] **Pregunta demasiado en decisiones técnicas que podría tomar solo.**
+  Ante «hazme una app de gastos» preguntó backend y framework, sin opciones. Para pedidos vagos debería
+  elegir algo razonable (p. ej. HTML/JS estático) y decirlo; preguntar solo si falta un dato que únicamente sabe el usuario.
+  Pedirle también que dé opciones al preguntar.
+  · Código: `HONESTY_ASK` en `src-tauri/src/commands/messages.rs` (línea 473).
+
+- [ ] **En modo plan promete comprobaciones que no puede hacer.**
+  «Abrir index.html en el navegador» (no tiene navegador) o «npx eslint» (no está en el proyecto).
+  Pedir que en «Cómo lo comprobaré» solo ponga lo que puede hacer con sus herramientas y diga qué debe probar el usuario.
+  · Código: `PLAN_PROMPT` en `src-tauri/src/commands/messages.rs` (línea 463).
+
+## Funciona bien (comprobado en la app real)
+
+- Razonamiento plegado («Pensó 11 s»).
+- Tarjeta de pregunta y composer en modo respuesta.
+- Modo plan: botón «Plan» activo y placeholder de plan.
+- Color de acento elegido por el usuario aplicado en toda la interfaz.
+- Saldo de OpenRouter y tokens del mes en la barra.
