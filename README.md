@@ -5,9 +5,71 @@
 <h1 align="center">Kairos</h1>
 
 <p align="center">
-  Tu chat de IA de escritorio: varios proveedores, herramientas, conectores MCP, skills y modo código.<br>
-  Todo en tu equipo: tus conversaciones y claves no pasan por ningún servidor intermedio.
+  Una app de escritorio para trabajar con IA —y programar con ella— usando <b>tus propios modelos</b>.<br>
+  Sin terminal, sin archivos de configuración y sin servidor intermedio.
 </p>
+
+---
+
+## ¿Qué es Kairos?
+
+Kairos es una aplicación de escritorio (macOS, Windows y Linux) con dos modos:
+
+- **Chat**: conversas con el modelo que elijas, le adjuntas PDF e imágenes, le pides que razone antes de responder y organizas tus conversaciones en proyectos.
+- **Kairos Code**: abres la carpeta de un proyecto y la IA lee, busca, edita y ejecuta comandos en ella. Te enseña cada cambio, te pide permiso y te deja deshacerlo.
+
+Kairos **no es un modelo ni un servicio de IA**: es la aplicación desde la que usas los modelos que ya tienes.
+
+> **Estado: beta.** Funciona y se usa a diario, pero aún está en desarrollo y puede fallar. Si te pasa, [abre un issue](https://github.com/Galaxy3p1c/kairos/issues).
+
+## ¿Por qué existe?
+
+Los agentes de IA para programar —[OpenCode](https://opencode.ai) y otros *harness* parecidos— son muy potentes, pero suelen vivir en la terminal y piden configurar proveedores, permisos y herramientas a mano. Kairos nace como una alternativa pensada para que sea **fácil de usar**:
+
+- Una **app normal**: la instalas, la abres y ya está. Todo se configura con pantallas, no con archivos.
+- **Sin atarte a nadie**: eres tú quien pone el proveedor y el modelo, y los cambias cuando quieras, incluso a mitad de una conversación.
+- **Control a la vista**: ves qué hace la IA paso a paso, apruebas lo que toca tu carpeta y deshaces cualquier cambio.
+- **Un solo sitio** para el chat del día a día y para programar, con tus conversaciones, skills y conectores en el mismo lugar.
+
+## Tú pones el modelo
+
+Kairos no incluye modelos, créditos ni claves. **Tienes que añadir tu propio proveedor** la primera vez que lo abres:
+
+| Proveedor | Qué necesitas |
+|---|---|
+| **Anthropic** (Claude) | Una API key de Anthropic |
+| **OpenAI** (GPT) | Una API key de OpenAI |
+| **Google** (Gemini) | Una API key de Google AI Studio |
+| **OpenRouter** | Una API key de OpenRouter: da acceso a cientos de modelos con una sola cuenta |
+| **Ollama** | Nada de pago: modelos locales que corren en tu propio equipo |
+| **Personalizado** | La dirección y la clave de cualquier servidor compatible con la API de OpenAI |
+
+- **Pagas directamente a tu proveedor**, según lo que uses. Kairos no cobra ni se queda con nada.
+- Tu clave y tus conversaciones **se quedan en tu equipo**: Kairos habla directamente con el proveedor que elijas y no pasa nada por ningún servidor nuestro.
+- Puedes tener **varios proveedores a la vez** y elegir el modelo en cada conversación.
+
+## Qué puedes hacer
+
+**En el chat**
+- Respuestas en directo con cualquier modelo de tus proveedores.
+- **PDF e imágenes**: Kairos los entiende; si el modelo no lee PDF, extrae el texto.
+- **Pensamiento extendido** (`/think`): el modelo razona antes de responder y ves su razonamiento plegado.
+- **Proyectos** (`/proyecto`): instrucciones y archivos de conocimiento comunes a un grupo de conversaciones.
+- Estilo de respuesta (conciso, explicativo, formal), búsqueda en todos tus mensajes y exportación a Markdown o PDF.
+
+**En Kairos Code**
+- Lee, busca, edita archivos y ejecuta comandos **en la carpeta de proyecto que abres**.
+- **Modo plan** (`/plan`): propone un plan sin cambiar nada y lo ejecutas con un clic.
+- **Lista de tareas** con el progreso en directo.
+- **Pregunta en lugar de inventar**: si le falta algo, te lo pregunta con opciones.
+- **`KAIROS.md`**: reglas del proyecto que Kairos sigue en cada sesión (también lee `CLAUDE.md` y `AGENTS.md`).
+- **Modo ahorro** (`/ahorro`) para gastar los mínimos tokens.
+
+**Y además**
+- **Conectores (MCP)**: catálogo listo (GitHub, Notion, Playwright, memoria…) o cualquier servidor MCP propio.
+- **Skills**: carpetas con un `SKILL.md` que la IA usa cuando encajan o llamas con `/nombre`.
+- **Uso y límites**: barra con lo que te queda de tu límite y del saldo de OpenRouter.
+- **Permisos a tu medida**: preguntar siempre, solo en lo peligroso o nunca.
 
 ---
 
@@ -50,35 +112,10 @@ Ve a **[Releases](https://github.com/Galaxy3p1c/kairos/releases/latest)** y desc
 
 ## Primeros pasos
 
-1. Abre Kairos y elige un proveedor: **Anthropic**, **Google**, **OpenRouter**, **OpenAI**, **Ollama** (local) o uno **personalizado** compatible con OpenAI.
-2. Pega tu API key. Se guarda en `secrets.json`, dentro de la carpeta de datos de Kairos, con permisos para que solo tu usuario pueda leerlo (no se pide la contraseña del sistema cada vez). Las claves de versiones anteriores, que estaban en el llavero del sistema, se mueven ahí solas.
-3. Escribe. En **Configuración → Perfil** puedes poner tu nombre, foto y lo que Kairos debe saber de ti.
-
-## Qué hace
-
-### Chat
-
-- **Chat con streaming** con Claude, Gemini, GPT, cualquier modelo de OpenRouter o modelos locales con Ollama.
-- **PDF en el chat**: adjunta un PDF y verás su nombre y número de páginas. Claude, Gemini, OpenAI y OpenRouter lo leen tal cual; con el resto, Kairos extrae el texto.
-- **Pensamiento extendido**: botón **Pensar** junto al selector de modelo (o `/think`) para que el modelo razone antes de responder. El razonamiento se ve plegado («Pensó 12 s») encima de la respuesta. Solo aparece en los modelos que lo admiten.
-- **Proyectos**: agrupa conversaciones con instrucciones y archivos de conocimiento comunes (texto, código, PDF e imágenes) que se añaden a todas ellas. Se crean desde el menú lateral o con `/proyecto`, y cada conversación se puede mover a uno.
-- **Estilo de respuesta**: conciso, explicativo o formal (`/estilo`).
-
-### Kairos Code
-
-- Abre una carpeta de proyecto y deja que la IA lea, busque, escriba y ejecute comandos en ella. Cada cambio se ve como diff y se puede deshacer.
-- **Modo plan** (`/plan` o Mayús+Tab): Kairos revisa el proyecto y propone un plan sin cambiar nada; luego lo ejecutas con un clic.
-- **Lista de tareas** con el progreso del trabajo en directo.
-- **Pregunta en vez de inventar**: si le falta información, Kairos te lo pregunta con opciones o respuesta libre.
-- **`KAIROS.md`**: instrucciones del proyecto que Kairos sigue en cada sesión (también lee `CLAUDE.md` y `AGENTS.md`). Un proyecto del chat puede importarlas.
-- **Modo ahorro** (`/ahorro`): gasta los mínimos tokens posibles.
-
-### Además
-
-- **Herramientas**: búsqueda web, leer páginas, archivos locales y terminal, con permisos a tu elección (preguntar siempre, solo las peligrosas o nunca).
-- **Conectores (MCP)**: catálogo listo para instalar (GitHub, Notion, Playwright, memoria…) o añade cualquier servidor MCP por stdio o HTTP.
-- **Skills**: instala carpetas con un `SKILL.md`; la IA las usa cuando encajan o las llamas con `/nombre`.
-- **Uso y límites**: barra con lo que te queda del límite mensual y por minuto, y saldo de OpenRouter.
+1. Abre Kairos. La primera vez te pide **añadir un proveedor**: elige uno de la tabla de arriba.
+2. Pega tu **API key** (o, con Ollama, la dirección de tu servidor local). Se guarda en `secrets.json`, dentro de la carpeta de datos de Kairos, con permisos para que solo tu usuario pueda leerlo. No se pide la contraseña del sistema cada vez. Las claves de versiones anteriores, que estaban en el llavero del sistema, se mueven ahí solas.
+3. Elige un modelo y escribe. Para programar, entra en **Kairos Code** y abre la carpeta de tu proyecto.
+4. En **Configuración → Perfil** puedes poner tu nombre, foto y lo que Kairos debe saber de ti.
 
 ## Desarrollo
 
