@@ -23,6 +23,11 @@ Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde 
   en vez de adivinar por el nombre.
   · Código: `src/utils/thinking.ts` y `openai_reasons` en `src-tauri/src/providers.rs`.
 
+- [ ] **Los mensajes del usuario pierden los saltos de línea de las listas.**
+  Un prompt con requisitos numerados (1., 2., 3…) se ve como un único párrafo corrido.
+  Mantener los saltos de línea y las listas tal cual en la burbuja del usuario.
+  · Visto: segunda prueba con prompt detallado, 21-12-2026. · Código: cómo se pinta el texto del usuario en `src/components/chat/ChatArea.tsx`.
+
 ## Instrucciones al modelo
 
 - [ ] **Pregunta demasiado en decisiones técnicas que podría tomar solo.**
