@@ -52,3 +52,6 @@ src-tauri/gen/
 # Ajustes locales de herramientas (las skills del proyecto sí se versionan)
 .claude/*
 !.claude/skills/
+
+# Tráiler con Remotion (proyecto aparte, no se versiona)
+/tráiler 1/
