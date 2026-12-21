@@ -117,35 +117,9 @@ Ve a **[Releases](https://github.com/Galaxy3p1c/kairos/releases/latest)** y desc
 3. Elige un modelo y escribe. Para programar, entra en **Kairos Code** y abre la carpeta de tu proyecto.
 4. En **Configuración → Perfil** puedes poner tu nombre, foto y lo que Kairos debe saber de ti.
 
-## Desarrollo
+## Hecho con
 
-Necesitas [Node.js 20+](https://nodejs.org), [Rust](https://rustup.rs) y los [requisitos de Tauri](https://tauri.app/start/prerequisites/) de tu sistema.
-
-```bash
-git clone https://github.com/Galaxy3p1c/kairos.git
-cd kairos
-npm install
-npm run tauri:dev
-```
-
-| Comando | Qué hace |
-|---|---|
-| `npm run tauri:dev` | App en modo desarrollo con recarga en caliente |
-| `npm run tauri:build` | Genera el instalador en `src-tauri/target/release/bundle` |
-| `npx tsc --noEmit` | Comprueba los tipos del frontend |
-| `cd src-tauri && cargo test --lib` | Pruebas del backend |
-
-**Stack:** Tauri 2 · Rust (sqlx/SQLite, reqwest) · React 18 · Vite · Tailwind · Zustand · React Query.
-
-### Publicar una versión
-
-1. Sube la versión en `package.json`, `src-tauri/tauri.conf.json` y `src-tauri/Cargo.toml`.
-2. Crea y sube la etiqueta:
-   ```bash
-   git tag vX.Y.Z && git push origin vX.Y.Z
-   ```
-   También puedes crearla desde la web (sirve desde el móvil): **Releases → Draft a new release**, escribe `vX.Y.Z` en *Choose a tag*, elige la rama y pulsa *Publish release*.
-3. GitHub Actions compila los instaladores de macOS (Apple Silicon e Intel), Windows y Linux y los sube a esa release (unos 20 minutos).
+Kairos está hecho en **Rust** (con Tauri), con la interfaz en React.
 
 ## Licencia
 
