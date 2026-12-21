@@ -56,8 +56,25 @@ Ve a **[Releases](https://github.com/Galaxy3p1c/kairos/releases/latest)** y desc
 
 ## Qué hace
 
-- **Chat con streaming** con Claude, Gemini, GPT y cualquier modelo de OpenRouter.
-- **Kairos Code**: abre una carpeta de proyecto y deja que la IA lea, escriba y ejecute comandos en ella.
+### Chat
+
+- **Chat con streaming** con Claude, Gemini, GPT, cualquier modelo de OpenRouter o modelos locales con Ollama.
+- **PDF en el chat**: adjunta un PDF y verás su nombre y número de páginas. Claude, Gemini, OpenAI y OpenRouter lo leen tal cual; con el resto, Kairos extrae el texto.
+- **Pensamiento extendido**: botón **Pensar** junto al selector de modelo (o `/think`) para que el modelo razone antes de responder. El razonamiento se ve plegado («Pensó 12 s») encima de la respuesta. Solo aparece en los modelos que lo admiten.
+- **Proyectos**: agrupa conversaciones con instrucciones y archivos de conocimiento comunes (texto, código, PDF e imágenes) que se añaden a todas ellas. Se crean desde el menú lateral o con `/proyecto`, y cada conversación se puede mover a uno.
+- **Estilo de respuesta**: conciso, explicativo o formal (`/estilo`).
+
+### Kairos Code
+
+- Abre una carpeta de proyecto y deja que la IA lea, busque, escriba y ejecute comandos en ella. Cada cambio se ve como diff y se puede deshacer.
+- **Modo plan** (`/plan` o Mayús+Tab): Kairos revisa el proyecto y propone un plan sin cambiar nada; luego lo ejecutas con un clic.
+- **Lista de tareas** con el progreso del trabajo en directo.
+- **Pregunta en vez de inventar**: si le falta información, Kairos te lo pregunta con opciones o respuesta libre.
+- **`KAIROS.md`**: instrucciones del proyecto que Kairos sigue en cada sesión (también lee `CLAUDE.md` y `AGENTS.md`). Un proyecto del chat puede importarlas.
+- **Modo ahorro** (`/ahorro`): gasta los mínimos tokens posibles.
+
+### Además
+
 - **Herramientas**: búsqueda web, leer páginas, archivos locales y terminal, con permisos a tu elección (preguntar siempre, solo las peligrosas o nunca).
 - **Conectores (MCP)**: catálogo listo para instalar (GitHub, Notion, Playwright, memoria…) o añade cualquier servidor MCP por stdio o HTTP.
 - **Skills**: instala carpetas con un `SKILL.md`; la IA las usa cuando encajan o las llamas con `/nombre`.
@@ -85,12 +102,13 @@ npm run tauri:dev
 
 ### Publicar una versión
 
-1. Sube la versión en `package.json` y `src-tauri/tauri.conf.json`.
+1. Sube la versión en `package.json`, `src-tauri/tauri.conf.json` y `src-tauri/Cargo.toml`.
 2. Crea y sube la etiqueta:
    ```bash
-   git tag v0.2.0 && git push origin v0.2.0
+   git tag vX.Y.Z && git push origin vX.Y.Z
    ```
-3. GitHub Actions compila los instaladores de macOS, Windows y Linux y los publica en Releases (unos 20 minutos).
+   También puedes crearla desde la web (sirve desde el móvil): **Releases → Draft a new release**, escribe `vX.Y.Z` en *Choose a tag*, elige la rama y pulsa *Publish release*.
+3. GitHub Actions compila los instaladores de macOS (Apple Silicon e Intel), Windows y Linux y los sube a esa release (unos 20 minutos).
 
 ## Licencia
 
