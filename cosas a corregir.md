@@ -36,6 +36,19 @@ Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde 
   Pedir que en «Cómo lo comprobaré» solo ponga lo que puede hacer con sus herramientas y diga qué debe probar el usuario.
   · Código: `PLAN_PROMPT` en `src-tauri/src/commands/messages.rs` (línea 463).
 
+## Estados del agente
+
+- [ ] **«Pensando» aparece mientras el modelo escribe un archivo.**
+  Al generar `index.html` el modelo tarda mucho, y Kairos lo muestra como «Pensando 82 s». En realidad está generando
+  el contenido de la herramienta. Separar en estados: **Pensando** (solo razonamiento), **Escribiendo archivo** (con líneas o
+  caracteres que llevan), **Ejecutando** (herramienta en marcha) y **Revisando resultados** (vuelve al modelo).
+  · Visto: vídeo IMG_0428, 21-12-2026. · Código: `src/components/chat/Thinking.tsx` y los eventos de `StreamEvent` en `messages.rs`.
+
+- [ ] **El modelo escribe archivos con `cat` por terminal en vez de con la herramienta de escribir.**
+  Usó `run_command` con un heredoc, con el problema de escapar comillas dentro de JSON. Revisar si el prompt de código
+  deja claro que para escribir archivos debe usar la herramienta de escritura, y si el modo plan lo bloquea.
+  · Visto: vídeo IMG_0428. · Código: `CODE_PROMPT` en `messages.rs`.
+
 ## Funciona bien (comprobado en la app real)
 
 - Razonamiento plegado («Pensó 11 s»).
