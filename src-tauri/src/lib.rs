@@ -4,6 +4,7 @@
 mod commands;
 mod database;
 mod keyring;
+mod pdf;
 mod pricing;
 mod providers;
 mod tools;
@@ -111,6 +112,15 @@ pub fn run() {
             commands::providers::get_api_key,
             commands::providers::delete_api_key,
             commands::conversations::create_conversation,
+            commands::projects::list_projects,
+            commands::projects::create_project,
+            commands::projects::update_project,
+            commands::projects::delete_project,
+            commands::projects::list_project_files,
+            commands::projects::add_project_file,
+            commands::projects::delete_project_file,
+            commands::projects::set_conversation_project,
+            commands::projects::read_folder_memory,
             commands::conversations::list_conversations,
             commands::conversations::get_conversation,
             commands::conversations::update_conversation_title,

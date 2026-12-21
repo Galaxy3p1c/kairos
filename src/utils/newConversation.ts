@@ -28,7 +28,7 @@ export const folderName = (path?: string | null) => (path ? path.split(/[\\/]/).
  * En modo «code» pide la carpeta del proyecto si no se indica.
  */
 export async function startNewConversation(
-  opts: { mode?: ConversationMode; workspace?: string | null } = {}
+  opts: { mode?: ConversationMode; workspace?: string | null; projectId?: string | null } = {}
 ): Promise<Conversation | null> {
   const state = useAppStore.getState()
   const mode: ConversationMode = opts.mode ?? (state.currentView === 'code' ? 'code' : 'chat')
@@ -55,7 +55,9 @@ export async function startNewConversation(
   }
 
   try {
-    const conv = await createConversation({ providerId: provider.id, modelId, mode, workspace })
+    const projectId = mode === 'chat' ? opts.projectId ?? null : null
+    const conv = await createConversation({ providerId: provider.id, modelId, mode, workspace, projectId })
+    if (projectId) queryClient.invalidateQueries({ queryKey: ['projects'] })
     state.addConversation(conv)
     state.setActiveConversation(conv.id)
     state.setCurrentView(mode === 'code' ? 'code' : 'chat')

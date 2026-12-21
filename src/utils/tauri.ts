@@ -121,6 +121,7 @@ export async function sendMessage(conversationId: string, message: SendMessage):
 export type StreamEvent =
   | { type: 'user'; message: Message }
   | { type: 'content'; content: string }
+  | { type: 'thinking'; content: string }
   | { type: 'step'; message: Message }
   | { type: 'toolStart'; toolCallId: string }
   | {
@@ -149,6 +150,7 @@ export async function streamMessage(
   handlers: {
     onUser?: (message: Message) => void
     onChunk: (chunk: string) => void
+    onThinking?: (chunk: string) => void
     onStep?: (message: Message) => void
     onToolStart?: (toolCallId: string) => void
     onToolApproval?: (request: Extract<StreamEvent, { type: 'toolApproval' }>) => void
@@ -166,6 +168,7 @@ export async function streamMessage(
     if (finished) return
     if (ev.type === 'user') handlers.onUser?.(ev.message)
     else if (ev.type === 'content') handlers.onChunk(ev.content)
+    else if (ev.type === 'thinking') handlers.onThinking?.(ev.content)
     else if (ev.type === 'step') handlers.onStep?.(ev.message)
     else if (ev.type === 'toolStart') handlers.onToolStart?.(ev.toolCallId)
     else if (ev.type === 'toolApproval') handlers.onToolApproval?.(ev)
@@ -385,4 +388,47 @@ export async function readText(): Promise<string> {
 // Notifications
 export async function sendNotification(title: string, body: string): Promise<void> {
   return invoke('send_notification', { title, body })
+}
+// Proyectos del chat
+export interface ProjectInput {
+  name: string
+  description?: string | null
+  instructions?: string | null
+}
+
+export async function listProjects(): Promise<import('../types').Project[]> {
+  return invoke('list_projects')
+}
+
+export async function createProject(data: ProjectInput): Promise<string> {
+  return invoke('create_project', { data })
+}
+
+export async function updateProject(id: string, data: ProjectInput): Promise<void> {
+  return invoke('update_project', { id, data })
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  return invoke('delete_project', { id })
+}
+
+export async function listProjectFiles(projectId: string): Promise<import('../types').ProjectFile[]> {
+  return invoke('list_project_files', { projectId })
+}
+
+export async function addProjectFile(projectId: string, name: string, mimeType: string, data: string): Promise<void> {
+  return invoke('add_project_file', { projectId, name, mimeType, data })
+}
+
+export async function deleteProjectFile(id: string): Promise<void> {
+  return invoke('delete_project_file', { id })
+}
+
+export async function setConversationProject(conversationId: string, projectId: string | null): Promise<void> {
+  return invoke('set_conversation_project', { conversationId, projectId })
+}
+
+/** Instrucciones del KAIROS.md (o CLAUDE.md…) de una carpeta. */
+export async function readFolderMemory(folder: string): Promise<string | null> {
+  return invoke('read_folder_memory', { folder })
 }

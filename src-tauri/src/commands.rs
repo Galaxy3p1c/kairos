@@ -13,3 +13,4 @@ pub mod window;
 pub mod mcp;
 pub mod usage;
 pub mod skills;
+pub mod projects;

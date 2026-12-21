@@ -7,7 +7,7 @@ use tauri::Manager;
 const DB_NAME: &str = "nexus.db";
 
 /// Versión actual del esquema (PRAGMA user_version).
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone)]
 pub struct Database {
@@ -155,6 +155,14 @@ impl Database {
         if !msg_cols.iter().any(|c| c == "attachments_json") {
             sqlx::query("ALTER TABLE messages ADD COLUMN attachments_json TEXT").execute(&mut *conn).await?;
         }
+        // v6: razonamiento (pensamiento extendido) guardado con el mensaje.
+        if !msg_cols.iter().any(|c| c == "thinking_json") {
+            sqlx::query("ALTER TABLE messages ADD COLUMN thinking_json TEXT").execute(&mut *conn).await?;
+        }
+        // v6: proyectos (conversaciones agrupadas con instrucciones y archivos comunes).
+        if !cols.iter().any(|c| c == "project_id") {
+            sqlx::query("ALTER TABLE conversations ADD COLUMN project_id TEXT").execute(&mut *conn).await?;
+        }
         // v5: índice de búsqueda en los mensajes (sin distinguir mayúsculas ni tildes).
         if let Err(e) = create_search_index(&mut conn).await {
             tracing::warn!("Sin índice de búsqueda: {e}");
@@ -251,6 +259,26 @@ CREATE TABLE IF NOT EXISTS settings (
     encrypted INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    instructions TEXT,
+    created_at INTEGER DEFAULT (strftime('%s','now')),
+    updated_at INTEGER DEFAULT (strftime('%s','now'))
+);
+
+CREATE TABLE IF NOT EXISTS project_files (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    data TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER DEFAULT (strftime('%s','now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_provider ON conversations(provider_id);
 CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_id);

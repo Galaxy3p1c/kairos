@@ -1,5 +1,5 @@
-import { useRef, useEffect, useState, useCallback } from 'react'
-import { cn, formatCost, formatRelativeTime } from '../../utils/helpers'
+import { useRef, useEffect, useState, useCallback, useMemo } from 'react'
+import { cn, formatCost, formatRelativeTime, pdfPageCount } from '../../utils/helpers'
 import { Trash2, MessageSquareCode, Edit2, RefreshCw, Loader2, Undo2, Archive, ChevronDown, ArrowDown, FileText, Play, PencilLine } from 'lucide-react'
 import { useConversationMessages } from '../../hooks'
 import { CodeWelcome } from './CodeWelcome'
@@ -13,14 +13,14 @@ import { MarkdownRenderer } from './MarkdownRenderer'
 import { CodeBlock } from './CodeBlock'
 import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
-import { ThinkingIndicator } from './Thinking'
+import { ThinkingIndicator, Reasoning } from './Thinking'
 import { QuestionCard } from './QuestionCard'
 import { TaskList, tasksFromCall, type Task } from './TaskList'
 import { CopyIcon } from '../ui/MorphIcons'
 import { RollingNumber } from '../ui/RollingNumber'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
-import type { StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
+import type { MessageThinking, StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
 
 interface MessageProps {
   message: {
@@ -32,6 +32,7 @@ interface MessageProps {
     toolCalls?: ToolCall[]
     toolResults?: ToolResult[]
     tokens?: TokenUsage
+    thinking?: MessageThinking
     createdAt: number
   }
   /** Tokens y coste de toda la respuesta (todas sus rondas de herramientas). */
@@ -92,6 +93,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
   const { toolApproval, runningToolIds } = useAppStore()
   const userName = useAppStore((s) => s.settings.userName?.trim())
   const hasText = message.content.trim().length > 0
+  const thoughtText = message.thinking?.blocks.map((b) => b.text).filter((t) => t.trim()).join('\n\n') ?? ''
   // update_tasks no se pinta como herramienta: se ve como la lista de tareas.
   // Las preguntas (ask_user) tienen su propia tarjeta.
   const visibleCalls = (message.toolCalls ?? []).filter((c) => c.name !== 'update_tasks' && c.name !== 'ask_user')
@@ -160,13 +162,17 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
           <MessageAttachments attachments={message.attachments} />
         )}
 
+        {thoughtText && !isUser && (
+          <Reasoning text={thoughtText} ms={message.thinking?.ms ?? 0} live={!!isStreaming && !hasText && !hasCalls} />
+        )}
+
         {editing ? (
           <EditBox
             initial={message.content}
             onCancel={() => useAppStore.getState().setEditingMessage(null)}
             onSave={(text) => resendFrom(message.id, text)}
           />
-        ) : isStreaming && !hasText && !hasCalls && !hasTasks && !questions.length ? (
+        ) : isStreaming && !hasText && !hasCalls && !hasTasks && !questions.length && !thoughtText ? (
           <ThinkingIndicator label={thinkingLabel} />
         ) : (hasText || (isUser && !message.attachments?.length) || (isTool && message.toolResults)) && (
           <div
@@ -712,6 +718,29 @@ function PlanReadyCard() {
   )
 }
 
+/** Archivo adjunto en un mensaje; los PDF muestran sus páginas. */
+function FileChip({ att }: { att: StoredAttachment }) {
+  const isPdf = att.mimeType === 'application/pdf'
+  const pages = useMemo(() => (isPdf ? pdfPageCount(att.data) : 0), [isPdf, att.data])
+  if (!isPdf) {
+    return (
+      <span className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text-muted">
+        <FileText className="h-3.5 w-3.5" />
+        {att.name}
+      </span>
+    )
+  }
+  return (
+    <span className="flex items-center gap-2 rounded-lg border border-border bg-surface py-1 pl-1 pr-2.5">
+      <span className="flex h-8 w-7 items-center justify-center rounded bg-danger/15 text-[9px] font-semibold text-danger">PDF</span>
+      <span className="flex min-w-0 flex-col">
+        <span className="max-w-[14rem] truncate text-xs text-text">{att.name}</span>
+        {pages > 0 && <span className="text-[10px] text-text-muted">{pages} {pages === 1 ? 'página' : 'páginas'}</span>}
+      </span>
+    </span>
+  )
+}
+
 /** Imágenes y archivos enviados con un mensaje. Las imágenes se abren a pantalla completa. */
 function MessageAttachments({ attachments }: { attachments: StoredAttachment[] }) {
   const [open, setOpen] = useState<string | null>(null)
@@ -743,12 +772,7 @@ function MessageAttachments({ attachments }: { attachments: StoredAttachment[] }
           </button>
         )
       })}
-      {files.map((a, i) => (
-        <span key={`f${i}`} className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text-muted">
-          <FileText className="h-3.5 w-3.5" />
-          {a.name}
-        </span>
-      ))}
+      {files.map((a, i) => <FileChip key={`f${i}`} att={a} />)}
       {open && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-8 animate-in"

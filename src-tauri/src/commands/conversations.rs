@@ -19,6 +19,9 @@ pub struct CreateConversationPayload {
     pub mode: Option<String>,
     /// Carpeta del proyecto.
     pub workspace: Option<String>,
+    /// Proyecto del chat al que pertenece.
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Las marcas de tiempo se guardan en segundos y se envían al frontend en milisegundos.
@@ -33,6 +36,8 @@ pub struct Conversation {
     pub mode: String,
     pub workspace: Option<String>,
     pub pinned: bool,
+    /// Proyecto del chat (instrucciones y archivos comunes).
+    pub project_id: Option<String>,
     pub archived_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -61,7 +66,20 @@ pub struct Message {
     /// Adjuntos enviados con el mensaje (imágenes y archivos de texto).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<StoredAttachment>>,
+    /// Razonamiento del modelo (pensamiento extendido).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<MessageThinking>,
     pub created_at: i64,
+}
+
+/// Razonamiento guardado con un mensaje del asistente.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageThinking {
+    pub blocks: Vec<crate::providers::ThinkingBlock>,
+    /// Milisegundos que pasó pensando.
+    #[serde(default)]
+    pub ms: u64,
 }
 
 /// Adjunto guardado con un mensaje del usuario.
@@ -81,9 +99,9 @@ impl StoredAttachment {
 }
 
 const CONVERSATION_COLUMNS: &str =
-    "id, title, provider_id, model_id, system_prompt, mode, workspace, pinned, archived_at, created_at, updated_at";
+    "id, title, provider_id, model_id, system_prompt, mode, workspace, pinned, project_id, archived_at, created_at, updated_at";
 pub const MESSAGE_COLUMNS: &str =
-    "id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, attachments_json, created_at";
+    "id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, attachments_json, thinking_json, created_at";
 
 fn row_to_conversation(row: &SqliteRow) -> Result<Conversation, sqlx::Error> {
     Ok(Conversation {
@@ -95,6 +113,7 @@ fn row_to_conversation(row: &SqliteRow) -> Result<Conversation, sqlx::Error> {
         mode: row.try_get::<Option<String>, _>("mode")?.unwrap_or_else(|| "chat".into()),
         workspace: row.try_get("workspace")?,
         pinned: row.try_get::<Option<i64>, _>("pinned")?.unwrap_or(0) != 0,
+        project_id: row.try_get::<Option<String>, _>("project_id").ok().flatten(),
         archived_at: row.try_get::<Option<i64>, _>("archived_at")?.map(|t| t * 1000),
         created_at: row.try_get::<Option<i64>, _>("created_at")?.unwrap_or(0) * 1000,
         updated_at: row.try_get::<Option<i64>, _>("updated_at")?.unwrap_or(0) * 1000,
@@ -117,6 +136,11 @@ pub fn row_to_message(row: &SqliteRow) -> Result<Message, sqlx::Error> {
             .and_then(|s| serde_json::from_str(&s).ok()),
         attachments: row
             .try_get::<Option<String>, _>("attachments_json")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        thinking: row
+            .try_get::<Option<String>, _>("thinking_json")
             .ok()
             .flatten()
             .and_then(|s| serde_json::from_str(&s).ok()),
@@ -147,9 +171,11 @@ pub async fn create_conversation(
         }
     }
 
+    // Los proyectos son del chat; en Code manda el KAIROS.md de la carpeta.
+    let project_id = data.project_id.filter(|p| !p.is_empty() && mode == "chat");
     sqlx::query(
-        "INSERT INTO conversations (id, title, provider_id, model_id, system_prompt, mode, workspace, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO conversations (id, title, provider_id, model_id, system_prompt, mode, workspace, project_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&data.title)
@@ -158,6 +184,7 @@ pub async fn create_conversation(
     .bind(&data.system_prompt)
     .bind(&mode)
     .bind(&workspace)
+    .bind(&project_id)
     .bind(now)
     .bind(now)
     .execute(state.db.pool())
@@ -173,6 +200,7 @@ pub async fn create_conversation(
         mode,
         workspace,
         pinned: false,
+        project_id,
         archived_at: None,
         created_at: now * 1000,
         updated_at: now * 1000,

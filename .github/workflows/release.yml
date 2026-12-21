@@ -31,10 +31,11 @@ jobs:
           import json, os
           todas = {
               "macos": [
-                  # Apple Silicon se compila de forma cruzada en un Mac Intel: las máquinas
-                  # Apple Silicon de GitHub suelen estar sin capacidad y cancelan el trabajo.
+                  # Las dos se compilan en Macs Intel: las máquinas Apple Silicon de GitHub
+                  # (macos-latest) suelen estar sin capacidad y cancelan el trabajo.
+                  # Apple Silicon, de forma cruzada; Intel, de forma nativa.
                   {"platform": "macos-15-intel", "args": "--target aarch64-apple-darwin", "rust_target": "aarch64-apple-darwin"},
-                  {"platform": "macos-latest", "args": "--target x86_64-apple-darwin", "rust_target": "x86_64-apple-darwin"},
+                  {"platform": "macos-15-intel", "args": "--target x86_64-apple-darwin", "rust_target": "x86_64-apple-darwin"},
               ],
               "windows": [{"platform": "windows-latest", "args": "", "rust_target": ""}],
               "linux": [{"platform": "ubuntu-22.04", "args": "", "rust_target": ""}],

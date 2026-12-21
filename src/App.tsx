@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { useAppStore } from './stores/appStore'
 import { useProviders, useSettings } from './hooks'
 import { Sidebar } from './components/layout/Sidebar'
+import { ProjectDialog } from './components/projects/ProjectDialog'
 import { ChatArea } from './components/chat/ChatArea'
 import { Composer } from './components/chat/Composer'
 import { CodeProjectBar } from './components/chat/CodeWelcome'
@@ -53,6 +54,7 @@ function MainApp() {
         return (
           <div className="flex h-full">
             <Sidebar />
+            <ProjectDialog />
             <main className="flex-1 flex flex-col overflow-hidden" style={{ marginLeft: 'var(--sidebar-width, 280px)' }}>
               {currentView === 'connectors' ? (
                 <ConnectorsPage />

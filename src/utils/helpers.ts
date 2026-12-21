@@ -70,6 +70,17 @@ export function fileToBase64(file: File): Promise<string> {
   })
 }
 
+/** Páginas de un PDF en base64 (con o sin prefijo data:). Cuenta los objetos /Type /Page. */
+export function pdfPageCount(data: string): number {
+  try {
+    const b64 = data.includes('base64,') ? data.split('base64,')[1] : data
+    const bin = atob(b64)
+    return (bin.match(/\/Type\s*\/Page[^s]/g) || []).length
+  } catch {
+    return 0
+  }
+}
+
 /** Detecta tipo MIME desde extensión */
 export function getMimeType(filename: string): string {
   const ext = filename.toLowerCase().split('.').pop()

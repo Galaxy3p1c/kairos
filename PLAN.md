@@ -93,7 +93,7 @@ Nada de esto está implementado todavía.
     - Si no hay ninguno, avisar y sugerir el dictado del sistema (en Mac, pulsar dos veces Fn).
   - Añadir los permisos de micrófono (Mac) y mostrar mientras graba una onda / contador y botón para parar.
 
-### Además (hechas salvo la compilación de Mac Intel; falta probarlas en la app real)
+### Además (hechas; falta probarlas en la app real)
 
 - [x] **Mascota más animada (el cuervo pixel art).**
   Hoy (`src/components/brand/RavenMascot.tsx` + `.raven-px` en `src/index.css`) solo da saltitos,
@@ -128,9 +128,9 @@ Nada de esto está implementado todavía.
   - Vista previa en miniatura en la barra y en el mensaje; pegar capturas con ⌘V.
   - Límite de tamaño y reducción de imágenes grandes para no gastar tokens de más.
 
-- [ ] **Compilación de Mac Intel en máquinas Intel.**
+- [x] **Compilación de Mac Intel en máquinas Intel.**
   En la 0.1.8 GitHub canceló la de Mac Intel por falta de máquinas Apple Silicon (`macos-latest`).
-  Pasar también `x86_64-apple-darwin` a `macos-15-intel` en `.github/workflows/release.yml`.
+  Hecho: `x86_64-apple-darwin` también usa `macos-15-intel` en `.github/workflows/release.yml`.
 
 ## 0.1.10
 
@@ -179,21 +179,32 @@ Basado en la skill caveman («di menos, lee menos»):
   - Barra superior con el proyecto y la sesión en la que estás.
 - [x] **El chat ya no trabaja con carpetas ni edita archivos**: eso es de Kairos Code. `/proyecto`, `/init`, `/memory`, `/review` y `@archivo` solo en Kairos Code.
 
-## 0.2.0 (en planificación)
+## 0.2.0
 
-- [ ] **PDF en el chat.**
-  - Nativo en Anthropic y Gemini; en el resto, extraer el texto del PDF.
-  - Miniatura con el nombre y el número de páginas; límite de tamaño.
+Hecho; falta probarlo en la app real con cada proveedor.
 
-- [ ] **Pensamiento extendido.**
-  - Interruptor junto al selector de modelo (y `/think`) para que el modelo piense antes de responder.
-  - Anthropic: extended thinking; Gemini: thinking budget; OpenAI: reasoning effort.
-    Solo en modelos que lo admitan.
-  - Mostrar el razonamiento plegado («Pensando…» / «Pensó 12 s») encima de la respuesta.
-  - Que cuente en el contexto y en el uso de tokens.
+- [x] **PDF en el chat.**
+  - Anthropic recibe el PDF como bloque `document`; Gemini, como `inline_data`; OpenAI y OpenRouter, como parte `file`.
+  - Ollama y servidores compatibles: Kairos extrae el texto del PDF (`src-tauri/src/pdf.rs`, sin dependencias nuevas:
+    flate2 ya venía con Tauri). Si es un escaneo y no hay texto, se le dice al modelo que no lo invente.
+  - Ficha con el nombre y el número de páginas en la barra y en el mensaje; límite de 10 MB y aviso si pasa de 100 páginas.
+  - El contexto cuenta ~1 800 tokens por página.
 
-- [ ] **Proyectos (como los Proyectos de Claude).**
-  - Agrupar conversaciones del chat en proyectos con nombre.
-  - Cada proyecto con sus instrucciones y archivos de conocimiento, que se añaden a todas sus conversaciones.
-  - Sección en el menú lateral, crear y editar el proyecto, y mover conversaciones a él.
-  - Kairos Code ya tiene algo parecido con `KAIROS.md`; que ambos encajen.
+- [x] **Pensamiento extendido.**
+  - Botón «Pensar» junto al selector de modelo (solo en modelos que lo admiten) y `/think` (`/pensar`).
+  - Anthropic: `thinking: adaptive` + `effort` en Claude 4.6 y posteriores; `budget_tokens` en 3.7–4.5; sin `temperature`
+    con razonamiento ni en Claude 4.7+. Los bloques firmados se guardan y se devuelven tal cual (también entre herramientas).
+  - Gemini 2.5/3: `thinkingConfig` con `includeThoughts`. OpenAI (o-series, GPT-5): `reasoning_effort`;
+    OpenRouter: `reasoning`. Se muestra también el razonamiento de DeepSeek/vLLM/Ollama (`reasoning_content`).
+  - El razonamiento se ve en directo y se pliega en «Pensó 12 s» al empezar la respuesta; se guarda con el mensaje.
+  - Cuenta en el uso (tokens de salida) y en la estimación del contexto.
+
+- [x] **Proyectos (como los Proyectos de Claude).**
+  - Sección «Proyectos» en el menú lateral del chat: cada proyecto se despliega con sus conversaciones;
+    «+» para una conversación nueva dentro y lápiz para editarlo. `/proyecto` en el chat.
+  - Cada proyecto tiene nombre, descripción, instrucciones y archivos de conocimiento (texto, código, PDF, imágenes).
+    Las instrucciones y los textos van en el system prompt (se aprovecha la caché); los PDF e imágenes, al principio de la conversación.
+  - «Mover a proyecto» en el menú de cada conversación; al borrar un proyecto sus conversaciones vuelven a Recientes.
+  - Encaje con Kairos Code: los proyectos son del chat y en Code manda el `KAIROS.md` de la carpeta;
+    un proyecto puede importar las instrucciones de un `KAIROS.md` (o `CLAUDE.md`/`AGENTS.md`).
+

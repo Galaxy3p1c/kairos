@@ -1,8 +1,8 @@
 import { useRef, useState, useEffect } from 'react'
-import { cn, fileToBase64, getMimeType, isImage, isTextFile } from '../../utils/helpers'
+import { cn, fileToBase64, formatBytes, getMimeType, isImage, isTextFile, pdfPageCount } from '../../utils/helpers'
 import {
   Send, Plus, Mic, Loader2, Paperclip, X, ChevronUp, ChevronDown,
-  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload, ListPlus, Clock, ClipboardList,
+  Image as ImageIcon, FileText, Square, ArrowUp, FolderOpen, Sparkles, AtSign, Upload, ListPlus, Clock, ClipboardList, Brain, FolderKanban,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { sendChatMessage, sendQueued } from '../../utils/sendMessage'
@@ -30,8 +30,9 @@ import { useAppStore } from '../../stores/appStore'
 import { cancelStream, listWorkspaceFiles, readWorkspaceFile } from '../../utils/tauri'
 import { UsageIndicator } from './UsageIndicator'
 import { ModelPicker } from './ModelPicker'
+import { supportsThinking } from '../../utils/thinking'
 import { PerchedRaven, mascot, mascotTrick } from '../brand/RavenMascot'
-import { useSkills } from '../../hooks'
+import { useSkills, useProjects } from '../../hooks'
 import { useToast } from '../ui/Toast'
 
 interface Attachment {
@@ -41,6 +42,8 @@ interface Attachment {
   size: number
   data: string // base64
   preview?: string
+  /** Páginas, si es un PDF. */
+  pages?: number
 }
 
 export function Composer() {
@@ -370,7 +373,11 @@ export function Composer() {
         size,
         data: base64,
         preview: isImage(mimeType) ? base64 : undefined,
+        pages: mimeType === 'application/pdf' ? pdfPageCount(base64) : undefined,
       })
+      if (mimeType === 'application/pdf' && pdfPageCount(base64) > 100) {
+        toastError('PDF muy largo', `${file.name} tiene más de 100 páginas; algunos modelos solo leen las primeras 100`)
+      }
     }
     setAttachments((prev) => [...prev, ...newAttachments])
     setShowAttachments(true)
@@ -502,6 +509,11 @@ export function Composer() {
   const planMode = useAppStore((s) => s.planMode)
   const awaitingAnswer = useAppStore((s) => !!s.pendingQuestion && s.pendingQuestion.conversationId === activeConversationId)
   const togglePlan = () => useAppStore.getState().setPlanMode(!useAppStore.getState().planMode)
+  const thinkingEnabled = useAppStore((s) => s.thinkingEnabled)
+  const canThink = supportsThinking(provider?.type, modelId)
+  const { projects: chatProjects } = useProjects()
+  const chatProject = conversation?.projectId ? chatProjects.find((p) => p.id === conversation.projectId) : undefined
+  const toggleThinking = () => useAppStore.getState().setThinkingEnabled(!thinkingEnabled)
 
   const chooseProject = async () => {
     if (activeConversationId) await changeProject(activeConversationId)
@@ -604,11 +616,21 @@ export function Composer() {
                 {att.preview ? (
                   <img src={att.preview} alt={att.name} className="h-10 w-10 rounded object-cover" />
                 ) : (
-                  <div className="flex items-center justify-center h-7 w-7 rounded bg-border-input">
+                  <div className={cn(
+                    'flex items-center justify-center h-7 w-7 rounded',
+                    att.mimeType === 'application/pdf' ? 'bg-danger/15 text-danger' : 'bg-border-input',
+                  )}>
                     {isImage(att.mimeType) ? <ImageIcon className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
                   </div>
                 )}
-                <span className="text-sm truncate max-w-[160px]">{att.name}</span>
+                <span className="flex flex-col min-w-0">
+                  <span className="text-sm truncate max-w-[160px]">{att.name}</span>
+                  {att.pages !== undefined && (
+                    <span className="text-[10px] leading-tight text-text-muted">
+                      PDF · {att.pages > 0 ? `${att.pages} ${att.pages === 1 ? 'página' : 'páginas'}` : formatBytes(att.size)}
+                    </span>
+                  )}
+                </span>
                 <button
                   onClick={() => removeAttachment(att.id)}
                   className="text-text-muted hover:text-danger p-0.5"
@@ -817,7 +839,35 @@ export function Composer() {
             <span className="truncate">{workspace ? folderName(workspace) : 'Elegir proyecto'}</span>
           </button>
           )}
+          {!isCode && chatProject && (
+            <Tooltip content="Proyecto: sus instrucciones y archivos se añaden a esta conversación">
+              <button
+                type="button"
+                onClick={() => useAppStore.getState().setEditingProject(chatProject.id)}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-accent hover:bg-surface-elevated transition-colors max-w-[180px]"
+              >
+                <FolderKanban className="h-3.5 w-3.5 flex-shrink-0" />
+                <span className="truncate">{chatProject.name}</span>
+              </button>
+            </Tooltip>
+          )}
           <ModelPicker providerId={provider?.id ?? null} modelId={modelId ?? null} disabled={isStreaming} />
+          {canThink && (
+            <Tooltip content={thinkingEnabled ? 'Pensamiento extendido activado: razona antes de responder (/think)' : 'Pensamiento extendido: más lento, mejor en problemas difíciles (/think)'}>
+              <button
+                type="button"
+                onClick={toggleThinking}
+                aria-pressed={thinkingEnabled}
+                className={cn(
+                  'flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors',
+                  thinkingEnabled ? 'bg-accent/15 text-accent' : 'hover:bg-surface-elevated hover:text-text'
+                )}
+              >
+                <Brain className="h-3.5 w-3.5" />
+                <span>Pensar</span>
+              </button>
+            </Tooltip>
+          )}
           <PromptTemplates current={content} disabled={isStreaming} />
           {isCode && (
             <Tooltip content={planMode ? 'Modo plan: propone un plan sin cambiar nada (Mayús+Tab para salir)' : 'Modo plan: primero un plan, luego los cambios (Mayús+Tab)'}>

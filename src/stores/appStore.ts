@@ -58,6 +58,12 @@ interface AppState {
   setJumpToMessage: (id: string | null) => void
   /** Modo plan de Kairos Code: investiga y propone un plan antes de cambiar nada. */
   planMode: boolean
+  /** Pensamiento extendido activado (solo se aplica en los modelos que lo admiten). */
+  thinkingEnabled: boolean
+  /** Proyecto del chat que se está creando ('new') o editando (su id). */
+  editingProject: string | null
+  setEditingProject: (id: string | null) => void
+  setThinkingEnabled: (on: boolean) => void
   setPlanMode: (on: boolean) => void
   /** Respuestas generadas en modo plan (para ofrecer «Ejecutar plan»). */
   planMessageIds: string[]
@@ -210,6 +216,10 @@ export const useAppStore = create<AppState>()(
       jumpToMessageId: null,
       setJumpToMessage: (id) => set({ jumpToMessageId: id }),
       planMode: false,
+      thinkingEnabled: false,
+      editingProject: null,
+      setEditingProject: (id) => set({ editingProject: id }),
+      setThinkingEnabled: (on) => set({ thinkingEnabled: on }),
       setPlanMode: (on) => set({ planMode: on }),
       planMessageIds: [],
       addPlanMessage: (id) => set((s) => ({ planMessageIds: [...s.planMessageIds.slice(-49), id] })),
@@ -429,6 +439,7 @@ export const useAppStore = create<AppState>()(
         codeProject: state.codeProject,
         settings: state.settings,
         planMode: state.planMode,
+        thinkingEnabled: state.thinkingEnabled,
         planMessageIds: state.planMessageIds,
       }),
       // Los ajustes guardados de versiones anteriores no traen los campos nuevos.

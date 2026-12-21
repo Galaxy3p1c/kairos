@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Search, Plus, ChevronDown, ChevronRight, MessageSquare, Settings, Archive, X, Code2, Plug, FolderOpen, Sparkles, Pin, PinOff, Pencil, FileDown, Printer, MoreHorizontal, Trash2 } from 'lucide-react'
+import { Search, Plus, ChevronDown, ChevronRight, MessageSquare, Settings, Archive, X, Code2, Plug, FolderOpen, Sparkles, Pin, PinOff, Pencil, FileDown, Printer, MoreHorizontal, Trash2, FolderKanban, FolderInput, Check, ChevronLeft } from 'lucide-react'
 import { togglePin, renameConversation, removeConversation, exportMarkdown, printConversation } from '../../utils/conversationActions'
 import { cn, formatRelativeTime } from '../../utils/helpers'
 import { Button, Input } from '../ui'
 import { useAppStore } from '../../stores/appStore'
-import { useConversations, useSettings } from '../../hooks'
+import { useConversations, useSettings, useProjects } from '../../hooks'
+import { setConversationProject } from '../../utils/tauri'
+import { queryClient } from '../../queryClient'
+import type { Project } from '../../types'
 import { startNewConversation, switchMode, folderName, openCodeHome, codeProjects, chooseCodeProject } from '../../utils/newConversation'
 import { KairosWordmark } from '../brand/Logo'
 import { UserAvatar } from '../profile/UserAvatar'
@@ -64,8 +67,13 @@ export function Sidebar() {
     setCurrentView(hit.mode === 'code' ? 'code' : 'chat')
   }
 
-  const pinnedConversations = filteredConversations.filter((c) => !c.archivedAt && c.pinned)
-  const recentConversations = filteredConversations.filter((c) => !c.archivedAt && !c.pinned)
+  // Chat: las conversaciones de un proyecto van dentro de él (salvo al buscar).
+  const { projects: chatProjects } = useProjects()
+  const groupByProject = mode === 'chat' && !q
+  const inProject = (c: { projectId?: string | null }) => groupByProject && !!c.projectId && chatProjects.some((p) => p.id === c.projectId)
+  const pinnedConversations = filteredConversations.filter((c) => !c.archivedAt && c.pinned && !inProject(c))
+  const recentConversations = filteredConversations.filter((c) => !c.archivedAt && !c.pinned && !inProject(c))
+  const [openChatProjects, setOpenChatProjects] = useState<Record<string, boolean>>({})
   const archivedConversations = filteredConversations.filter((c) => c.archivedAt)
 
   // Kairos Code: las sesiones van agrupadas por proyecto (carpeta), el actual primero.
@@ -201,7 +209,7 @@ export function Sidebar() {
             <p className="text-sm">{searching || searchQuery.trim() !== debounced ? 'Buscando…' : 'Sin resultados'}</p>
             <p className="text-xs mt-1">Se busca en los títulos y en el texto de los mensajes</p>
           </div>
-        ) : projects.length === 0 && recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
+        ) : projects.length === 0 && chatProjects.length === 0 && recentConversations.length === 0 && archivedConversations.length === 0 && pinnedConversations.length === 0 && messageHits.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4 text-text-muted">
             <MessageSquare className="h-12 w-12 mb-4 opacity-50" />
             <p className="text-sm">{mode === 'code' ? 'No hay sesiones de código' : 'No hay conversaciones aún'}</p>
@@ -301,6 +309,18 @@ export function Sidebar() {
                   ))}
                 </ul>
               </div>
+            )}
+
+            {groupByProject && (
+              <ChatProjects
+                projects={chatProjects}
+                conversations={filteredConversations.filter((c) => !c.archivedAt && c.projectId)}
+                open={openChatProjects}
+                onToggle={(id, isOpen) => setOpenChatProjects((prev) => ({ ...prev, [id]: !isOpen }))}
+                activeConversationId={activeConversationId}
+                onOpen={(id) => { setActiveConversation(id); setCurrentView('chat') }}
+                onArchive={(id) => archiveConversation(id)}
+              />
             )}
 
             {!byProject && pinnedConversations.length > 0 && (
@@ -450,6 +470,7 @@ interface ConversationItemProps {
     pinned?: boolean
     workspace?: string | null
     mode?: string
+    projectId?: string | null
   }
   isActive: boolean
   onClick: () => void
@@ -459,6 +480,8 @@ interface ConversationItemProps {
 
 function ConversationItem({ conversation, isActive, onClick, onArchive, isArchived }: ConversationItemProps) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menuView, setMenuView] = useState<'main' | 'projects'>('main')
+  const { projects } = useProjects()
   const [renaming, setRenaming] = useState(false)
   const [title, setTitle] = useState(conversation.title ?? '')
 
@@ -474,8 +497,17 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
     }
   }, [menu])
 
-  const openMenu = (x: number, y: number) =>
-    setMenu({ x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 280) })
+  const openMenu = (x: number, y: number) => {
+    setMenuView('main')
+    setMenu({ x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 320) })
+  }
+  const moveTo = async (projectId: string | null) => {
+    setMenu(null)
+    await setConversationProject(conversation.id, projectId)
+    useAppStore.getState().updateConversation(conversation.id, { projectId })
+    queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    queryClient.invalidateQueries({ queryKey: ['projects'] })
+  }
 
   const startRename = () => {
     setTitle(conversation.title ?? '')
@@ -489,6 +521,9 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
   const items = [
     { label: conversation.pinned ? 'Soltar' : 'Fijar arriba', icon: conversation.pinned ? PinOff : Pin, run: () => togglePin(conversation.id, !conversation.pinned) },
     { label: 'Renombrar', icon: Pencil, run: startRename },
+    ...(conversation.mode !== 'code'
+      ? [{ label: 'Mover a proyecto', icon: FolderInput, run: () => setMenuView('projects'), keepOpen: true }]
+      : []),
     { label: 'Exportar a Markdown', icon: FileDown, run: () => exportMarkdown(conversation.id) },
     { label: 'Imprimir o guardar PDF', icon: Printer, run: () => printConversation(conversation.id) },
     { label: isArchived ? 'Desarchivar' : 'Archivar', icon: Archive, run: onArchive },
@@ -568,11 +603,13 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
               style={{ left: menu.x, top: menu.y }}
               role="menu"
             >
-              {items.map((it, i) => (
+              {menuView === 'projects' ? (
+                <ProjectPicker key="projects" projects={projects} current={conversation.projectId ?? null} onBack={() => setMenuView('main')} onPick={moveTo} onNew={() => { setMenu(null); useAppStore.getState().setEditingProject('new') }} />
+              ) : items.map((it, i) => (
                 <button
                   key={it.label}
                   role="menuitem"
-                  onClick={() => { setMenu(null); it.run() }}
+                  onClick={() => { if (!('keepOpen' in it)) setMenu(null); it.run() }}
                   className={cn(
                     'context-menu-item w-full px-3 py-2 text-sm flex items-center gap-2.5 text-left',
                     it.danger ? 'text-danger hover:bg-danger/10' : 'text-text hover:bg-accent/10'
@@ -588,6 +625,144 @@ function ConversationItem({ conversation, isActive, onClick, onArchive, isArchiv
         )}
       </div>
     </li>
+  )
+}
+
+/** Lista de proyectos dentro del menú de una conversación. */
+function ProjectPicker({ projects, current, onBack, onPick, onNew }: {
+  projects: Project[]
+  current: string | null
+  onBack: () => void
+  onPick: (id: string | null) => void
+  onNew: () => void
+}) {
+  const row = 'context-menu-item w-full px-3 py-2 text-sm flex items-center gap-2.5 text-left text-text hover:bg-accent/10'
+  return (
+    <>
+      <button role="menuitem" onClick={onBack} className={cn(row, 'text-text-muted')}>
+        <ChevronLeft className="h-4 w-4" /> Mover a…
+      </button>
+      <div className="my-1 border-t border-border" />
+      <div className="max-h-56 overflow-y-auto">
+        {projects.map((p, i) => (
+          <button key={p.id} role="menuitem" onClick={() => onPick(p.id)} className={row} style={{ animationDelay: `${40 + i * 25}ms` }}>
+            <FolderKanban className="h-4 w-4 flex-shrink-0" />
+            <span className="truncate flex-1">{p.name}</span>
+            {current === p.id && <Check className="h-4 w-4 text-accent" />}
+          </button>
+        ))}
+      </div>
+      {current && (
+        <button role="menuitem" onClick={() => onPick(null)} className={row}>
+          <X className="h-4 w-4" /> Sacar del proyecto
+        </button>
+      )}
+      <button role="menuitem" onClick={onNew} className={cn(row, 'text-accent')}>
+        <Plus className="h-4 w-4" /> Nuevo proyecto…
+      </button>
+    </>
+  )
+}
+
+/** Sección «Proyectos» del chat: cada proyecto se despliega con sus conversaciones. */
+function ChatProjects({ projects, conversations, open, onToggle, activeConversationId, onOpen, onArchive }: {
+  projects: Project[]
+  conversations: { id: string; title?: string; updatedAt: number; pinned?: boolean; projectId?: string | null; mode?: string }[]
+  open: Record<string, boolean>
+  onToggle: (id: string, isOpen: boolean) => void
+  activeConversationId: string | null
+  onOpen: (id: string) => void
+  onArchive: (id: string) => void
+}) {
+  const edit = useAppStore((s) => s.setEditingProject)
+  return (
+    <div className="mb-4">
+      <div className="flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-text-muted uppercase tracking-wider">
+        <FolderKanban className="h-3.5 w-3.5" />
+        <span className="flex-1">Proyectos{projects.length ? ` (${projects.length})` : ''}</span>
+        <button
+          onClick={() => edit('new')}
+          className="p-0.5 rounded hover:bg-surface-elevated hover:text-text transition-colors"
+          aria-label="Nuevo proyecto"
+          title="Nuevo proyecto"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {projects.length === 0 ? (
+        <button
+          onClick={() => edit('new')}
+          className="w-full rounded-lg px-3 py-2 text-left text-xs text-text-muted hover:bg-surface-elevated hover:text-text transition-colors"
+        >
+          Agrupa conversaciones con instrucciones y archivos comunes
+        </button>
+      ) : (
+        <ul className="space-y-0.5" role="list">
+          {projects.map((p) => {
+            const isOpen = open[p.id] ?? conversations.some((c) => c.projectId === p.id && c.id === activeConversationId)
+            const convs = conversations
+              .filter((c) => c.projectId === p.id)
+              .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
+            return (
+              <li key={p.id}>
+                <div className="group flex items-center gap-1 rounded-lg pl-1.5 pr-1 py-1.5 text-sm text-text-muted hover:text-text transition-colors">
+                  <button
+                    onClick={() => onToggle(p.id, isOpen)}
+                    className="flex flex-1 min-w-0 items-center gap-1.5 text-left"
+                    aria-expanded={isOpen}
+                    title={p.description ?? p.name}
+                  >
+                    <ChevronRight className={cn('h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200', isOpen && 'rotate-90')} />
+                    <FolderKanban className="h-4 w-4 flex-shrink-0" />
+                    <span className="truncate">{p.name}</span>
+                    <span className="text-xs flex-shrink-0">{convs.length}</span>
+                  </button>
+                  <button
+                    onClick={() => edit(p.id)}
+                    className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-surface-elevated transition"
+                    aria-label={`Editar ${p.name}`}
+                    title="Instrucciones y archivos"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => startNewConversation({ mode: 'chat', projectId: p.id })}
+                    className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-surface-elevated transition"
+                    aria-label={`Nueva conversación en ${p.name}`}
+                    title="Nueva conversación en este proyecto"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {isOpen && (
+                  <ul className="space-y-1 ml-3 pl-2 border-l border-border animate-in" role="list">
+                    {convs.length === 0 && (
+                      <li>
+                        <button
+                          onClick={() => startNewConversation({ mode: 'chat', projectId: p.id })}
+                          className="w-full px-3 py-1.5 text-left text-xs text-text-muted hover:text-text"
+                        >
+                          Sin conversaciones · empezar una
+                        </button>
+                      </li>
+                    )}
+                    {convs.map((conv) => (
+                      <ConversationItem
+                        key={conv.id}
+                        conversation={conv}
+                        isActive={activeConversationId === conv.id}
+                        onClick={() => onOpen(conv.id)}
+                        onArchive={() => onArchive(conv.id)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
   )
 }
 

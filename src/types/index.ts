@@ -75,6 +75,8 @@ export interface Conversation {
   workspace?: string | null
   /** Fijada arriba de la lista. */
   pinned?: boolean
+  /** Proyecto del chat al que pertenece. */
+  projectId?: string | null
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -93,6 +95,28 @@ export interface CreateConversation {
   title?: string
   mode?: ConversationMode
   workspace?: string | null
+  projectId?: string | null
+}
+
+/** Proyecto del chat: agrupa conversaciones con instrucciones y archivos comunes. */
+export interface Project {
+  id: string
+  name: string
+  description?: string | null
+  instructions?: string | null
+  fileCount: number
+  conversationCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProjectFile {
+  id: string
+  projectId: string
+  name: string
+  mimeType: string
+  size: number
+  createdAt: number
 }
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool' | 'summary'
@@ -107,7 +131,15 @@ export interface Message {
   tokens?: TokenUsage
   /** Adjuntos enviados con el mensaje (data en base64, sin prefijo). */
   attachments?: StoredAttachment[]
+  /** Razonamiento del modelo (pensamiento extendido). */
+  thinking?: MessageThinking
   createdAt: number
+}
+
+export interface MessageThinking {
+  blocks: { text: string }[]
+  /** Milisegundos que pasó pensando (0 si aún no ha terminado o no se midió). */
+  ms: number
 }
 
 export interface StoredAttachment {
@@ -169,6 +201,8 @@ export interface SendMessage {
   replaceFrom?: string
   /** Modo plan (Kairos Code): investigar y proponer sin cambiar nada. */
   plan?: boolean
+  /** Pensamiento extendido. */
+  thinking?: boolean
 }
 
 export interface PromptTemplate {

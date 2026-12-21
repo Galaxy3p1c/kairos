@@ -203,8 +203,35 @@ pub enum Block {
     Text(String),
     /// Imagen en base64 (sin el prefijo `data:`).
     Image { media_type: String, data: String },
+    /// Documento (PDF) en base64. Anthropic, Gemini y OpenAI lo leen tal cual;
+    /// al resto se le envía el texto extraído.
+    Document { media_type: String, data: String, name: String },
     ToolUse(ToolCall),
     ToolResult(ToolResult),
+    /// Razonamiento del modelo. Anthropic exige devolver los bloques firmados tal cual.
+    Thinking(ThinkingBlock),
+}
+
+/// Un bloque de razonamiento (pensamiento extendido).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingBlock {
+    /// Texto visible (resumen del razonamiento; puede venir vacío).
+    #[serde(default)]
+    pub text: String,
+    /// Firma de Anthropic; sin ella el bloque no se puede reenviar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Razonamiento cifrado (`redacted_thinking` de Anthropic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted: Option<String>,
+}
+
+/// Un trozo de la respuesta en streaming.
+#[derive(Debug, Clone, Copy)]
+pub enum Delta<'a> {
+    Text(&'a str),
+    Thinking(&'a str),
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +262,8 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub tools: Vec<ToolSpec>,
+    /// Pensamiento extendido pedido por el usuario (solo en los modelos que lo admiten).
+    pub thinking: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -269,6 +298,10 @@ pub struct ChatResult {
     pub usage: Option<TokenUsage>,
     /// Límites de uso que el proveedor informa en las cabeceras de la respuesta.
     pub limits: Option<RateLimits>,
+    /// Bloques de razonamiento, en orden.
+    pub thinking: Vec<ThinkingBlock>,
+    /// Milisegundos que pasó pensando (lo mide quien llama).
+    pub thinking_ms: u64,
 }
 
 /// Un límite (peticiones o tokens) con lo que queda y cuándo se renueva.
@@ -336,7 +369,7 @@ pub struct Credits {
     pub currency: String,
 }
 
-pub type DeltaFn<'a> = &'a mut (dyn FnMut(&str) + Send);
+pub type DeltaFn<'a> = &'a mut (dyn for<'d> FnMut(Delta<'d>) + Send);
 
 #[async_trait]
 pub trait AiProvider: Send + Sync {
@@ -480,7 +513,17 @@ impl AnthropicProvider {
                     "type": "image",
                     "source": { "type": "base64", "media_type": media_type, "data": data },
                 })),
+                Block::Document { media_type, data, name } => Some(json!({
+                    "type": "document",
+                    "title": name,
+                    "source": { "type": "base64", "media_type": media_type, "data": data },
+                })),
                 Block::ToolUse(c) => Some(json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.input })),
+                Block::Thinking(t) => match (&t.redacted, &t.signature) {
+                    (Some(data), _) => Some(json!({ "type": "redacted_thinking", "data": data })),
+                    (None, Some(sig)) => Some(json!({ "type": "thinking", "thinking": t.text, "signature": sig })),
+                    (None, None) => None,
+                },
                 Block::ToolResult(r) => Some(json!({
                     "type": "tool_result",
                     "tool_use_id": r.tool_call_id,
@@ -531,7 +574,24 @@ impl AiProvider for AnthropicProvider {
         if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
             body["system"] = json!([{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }]);
         }
-        if let Some(t) = request.temperature {
+        let kind = anthropic_thinking(&request.model);
+        if request.thinking {
+            match kind {
+                AnthropicThinking::Adaptive => {
+                    body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+                    body["output_config"] = json!({ "effort": "high" });
+                }
+                AnthropicThinking::Budget => {
+                    let budget = 8_192u32;
+                    body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+                    body["max_tokens"] = json!(request.max_tokens.max(budget + 4_096));
+                }
+                AnthropicThinking::None => {}
+            }
+        }
+        // Con razonamiento (y en los modelos recientes, siempre) no se admite temperature.
+        let thinking_on = request.thinking && kind != AnthropicThinking::None;
+        if let Some(t) = request.temperature.filter(|_| !thinking_on && !anthropic_no_sampling(&request.model)) {
             body["temperature"] = json!(t);
         }
         if !request.tools.is_empty() {
@@ -567,6 +627,18 @@ impl AiProvider for AnthropicProvider {
                 }
                 "content_block_start" => {
                     let block = &v["content_block"];
+                    if block["type"] == "thinking" {
+                        result.thinking.push(ThinkingBlock {
+                            text: block["thinking"].as_str().unwrap_or_default().to_string(),
+                            signature: block["signature"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+                            redacted: None,
+                        });
+                    } else if block["type"] == "redacted_thinking" {
+                        result.thinking.push(ThinkingBlock {
+                            redacted: block["data"].as_str().map(str::to_string),
+                            ..Default::default()
+                        });
+                    }
                     if block["type"] == "tool_use" {
                         current_tool = Some((
                             block["id"].as_str().unwrap_or_default().to_string(),
@@ -579,7 +651,18 @@ impl AiProvider for AnthropicProvider {
                     Some("text_delta") => {
                         if let Some(text) = v.pointer("/delta/text").and_then(Value::as_str) {
                             result.content.push_str(text);
-                            on_delta(text);
+                            on_delta(Delta::Text(text));
+                        }
+                    }
+                    Some("thinking_delta") => {
+                        if let (Some(text), Some(b)) = (v.pointer("/delta/thinking").and_then(Value::as_str), result.thinking.last_mut()) {
+                            b.text.push_str(text);
+                            on_delta(Delta::Thinking(text));
+                        }
+                    }
+                    Some("signature_delta") => {
+                        if let (Some(sig), Some(b)) = (v.pointer("/delta/signature").and_then(Value::as_str), result.thinking.last_mut()) {
+                            b.signature.get_or_insert_with(String::new).push_str(sig);
                         }
                     }
                     Some("input_json_delta") => {
@@ -627,6 +710,76 @@ impl AiProvider for AnthropicProvider {
 // OpenAI y compatibles (OpenAI, OpenRouter, Ollama /v1, Custom)
 // ---------------------------------------------------------------------------
 
+/// Cómo pide razonamiento cada familia de Claude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnthropicThinking {
+    /// 4.6 en adelante: `{type: adaptive}` + effort.
+    Adaptive,
+    /// 3.7 – 4.5: `{type: enabled, budget_tokens}`.
+    Budget,
+    None,
+}
+
+/// (mayor, menor) de un id de Claude: claude-opus-4-5 → (4, 5); claude-sonnet-4-20250514 → (4, 0).
+fn claude_version(model: &str) -> Option<(u32, u32)> {
+    let id = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+    if id.starts_with("claude-fable") || id.starts_with("claude-mythos") {
+        return Some((5, 0));
+    }
+    if let Some(rest) = id.strip_prefix("claude-3-") {
+        let minor = rest.split('-').next()?.parse().ok()?;
+        return Some((3, minor));
+    }
+    let rest = ["claude-opus-", "claude-sonnet-", "claude-haiku-"].iter().find_map(|p| id.strip_prefix(p))?;
+    let mut parts = rest.split(['-', '.']);
+    let major: u32 = parts.next()?.parse().ok()?;
+    // Un número de una o dos cifras es la versión menor; uno largo es la fecha.
+    let minor = parts.next().and_then(|p| if p.len() <= 2 { p.parse().ok() } else { None }).unwrap_or(0);
+    Some((major, minor))
+}
+
+fn anthropic_thinking(model: &str) -> AnthropicThinking {
+    match claude_version(model) {
+        Some((m, _)) if m >= 5 => AnthropicThinking::Adaptive,
+        Some((4, n)) if n >= 6 => AnthropicThinking::Adaptive,
+        Some((4, _)) | Some((3, 7)) => AnthropicThinking::Budget,
+        _ => AnthropicThinking::None,
+    }
+}
+
+/// Claude 4.7 en adelante rechaza temperature/top_p/top_k.
+fn anthropic_no_sampling(model: &str) -> bool {
+    matches!(claude_version(model), Some((m, _)) if m >= 5) || matches!(claude_version(model), Some((4, n)) if n >= 7)
+}
+
+/// Modelos de OpenAI (o en OpenRouter) que razonan y aceptan `reasoning_effort`.
+fn openai_reasons(model: &str) -> bool {
+    let id = model.rsplit('/').next().unwrap_or(model);
+    ["o1", "o3", "o4", "gpt-5"].iter().any(|p| id.starts_with(p))
+        || model.contains("deepseek-r1")
+        || model.contains("qwq")
+        || model.starts_with("anthropic/") && anthropic_thinking(model) != AnthropicThinking::None
+        || model.starts_with("google/gemini-2.5")
+        || model.starts_with("google/gemini-3")
+}
+
+/// Texto de un PDF para los modelos que no lo leen como archivo.
+fn document_as_text(name: &str, data: &str) -> String {
+    use base64::Engine;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim()) else {
+        return format!("[No se pudo leer el PDF {name}]");
+    };
+    let pages = crate::pdf::page_count(&bytes);
+    let text = crate::pdf::extract_text(&bytes);
+    if text.trim().len() < 20 {
+        return format!(
+            "[PDF {name}: {pages} página(s). Este modelo no lee PDF directamente y no se pudo extraer texto (puede ser un escaneo). Dile al usuario que no puedes ver su contenido; no lo inventes.]"
+        );
+    }
+    let limited: String = text.chars().take(200_000).collect();
+    format!("--- PDF: {name} ({pages} página(s), texto extraído; puede faltar formato o tablas) ---\n{limited}")
+}
+
 pub struct OpenAiCompatProvider {
     client: Client,
     base_url: String,
@@ -646,7 +799,12 @@ impl OpenAiCompatProvider {
         req
     }
 
-    fn messages_json(request: &ChatRequest) -> Vec<Value> {
+    /// OpenAI y OpenRouter aceptan PDF como parte `file`; los servidores locales no.
+    fn reads_pdf(&self) -> bool {
+        matches!(self.kind, ProviderType::OpenAI | ProviderType::OpenRouter)
+    }
+
+    fn messages_json(request: &ChatRequest, reads_pdf: bool) -> Vec<Value> {
         let mut out = Vec::new();
         if let Some(system) = &request.system {
             out.push(json!({ "role": "system", "content": system }));
@@ -661,7 +819,15 @@ impl OpenAiCompatProvider {
             for r in &results {
                 out.push(json!({ "role": "tool", "tool_call_id": r.tool_call_id, "content": r.content }));
             }
-            let text = m.texts();
+            let mut text = m.texts();
+            if !reads_pdf {
+                for b in &m.blocks {
+                    if let Block::Document { data, name, .. } = b {
+                        text.push_str("\n\n");
+                        text.push_str(&document_as_text(name, data));
+                    }
+                }
+            }
             let calls: Vec<Value> = m
                 .blocks
                 .iter()
@@ -681,6 +847,10 @@ impl OpenAiCompatProvider {
                     Block::Image { media_type, data } => Some(json!({
                         "type": "image_url",
                         "image_url": { "url": format!("data:{media_type};base64,{data}") },
+                    })),
+                    Block::Document { media_type, data, name } if reads_pdf => Some(json!({
+                        "type": "file",
+                        "file": { "filename": name, "file_data": format!("data:{media_type};base64,{data}") },
                     })),
                     _ => None,
                 })
@@ -795,7 +965,7 @@ impl AiProvider for OpenAiCompatProvider {
     async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult> {
         let mut body = json!({
             "model": request.model,
-            "messages": Self::messages_json(&request),
+            "messages": Self::messages_json(&request, self.reads_pdf()),
             "stream": true,
         });
         if matches!(self.kind, ProviderType::OpenAI | ProviderType::OpenRouter) {
@@ -810,7 +980,15 @@ impl AiProvider for OpenAiCompatProvider {
         } else {
             body["max_tokens"] = json!(request.max_tokens);
         }
-        if let Some(t) = request.temperature {
+        let reasoning = request.thinking && openai_reasons(&request.model);
+        if reasoning {
+            match self.kind {
+                ProviderType::OpenAI => body["reasoning_effort"] = json!("high"),
+                ProviderType::OpenRouter => body["reasoning"] = json!({ "effort": "high" }),
+                _ => {}
+            }
+        }
+        if let Some(t) = request.temperature.filter(|_| !reasoning) {
             body["temperature"] = json!(t);
         }
         if !request.tools.is_empty() {
@@ -841,10 +1019,23 @@ impl AiProvider for OpenAiCompatProvider {
             if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
                 bail!("{msg}");
             }
+            // Razonamiento visible: OpenRouter (`reasoning`), DeepSeek/vLLM/Ollama (`reasoning_content`).
+            let delta = v.pointer("/choices/0/delta");
+            if let Some(text) = delta
+                .and_then(|d| d.get("reasoning").or_else(|| d.get("reasoning_content")))
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                if result.thinking.is_empty() {
+                    result.thinking.push(ThinkingBlock::default());
+                }
+                result.thinking[0].text.push_str(text);
+                on_delta(Delta::Thinking(text));
+            }
             if let Some(text) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
                 if !text.is_empty() {
                     result.content.push_str(text);
-                    on_delta(text);
+                    on_delta(Delta::Text(text));
                 }
             }
             if let Some(deltas) = v.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array) {
@@ -914,7 +1105,9 @@ impl GoogleProvider {
             .filter_map(|b| match b {
                 Block::Text(t) if t.trim().is_empty() => None,
                 Block::Text(t) => Some(json!({ "text": t })),
-                Block::Image { media_type, data } => Some(json!({ "inline_data": { "mime_type": media_type, "data": data } })),
+                Block::Image { media_type, data } | Block::Document { media_type, data, .. } => {
+                    Some(json!({ "inline_data": { "mime_type": media_type, "data": data } }))
+                }
                 Block::ToolUse(c) => {
                     let mut part = json!({ "functionCall": { "name": c.name, "args": c.input } });
                     if let Some(sig) = c.extra.as_ref().and_then(|e| e.get("thoughtSignature")) {
@@ -922,6 +1115,7 @@ impl GoogleProvider {
                     }
                     Some(part)
                 }
+                Block::Thinking(_) => None,
                 Block::ToolResult(r) => Some(json!({
                     "functionResponse": {
                         "name": r.name,
@@ -994,6 +1188,14 @@ impl AiProvider for GoogleProvider {
         if let Some(t) = request.temperature {
             body["generationConfig"]["temperature"] = json!(t);
         }
+        if request.thinking {
+            let id = request.model.as_str();
+            if id.contains("gemini-2.5") {
+                body["generationConfig"]["thinkingConfig"] = json!({ "includeThoughts": true, "thinkingBudget": -1 });
+            } else if id.contains("gemini-3") {
+                body["generationConfig"]["thinkingConfig"] = json!({ "includeThoughts": true, "thinkingLevel": "high" });
+            }
+        }
         if !request.tools.is_empty() {
             body["tools"] = json!([{
                 "functionDeclarations": request.tools.iter().map(|t| json!({
@@ -1031,13 +1233,20 @@ impl AiProvider for GoogleProvider {
                         });
                         continue;
                     }
-                    // Las "thought" parts son razonamiento interno; no se muestran.
+                    // Las "thought" parts son el resumen del razonamiento (solo con includeThoughts).
                     if part["thought"].as_bool() == Some(true) {
+                        if let Some(text) = part["text"].as_str().filter(|t| !t.is_empty()) {
+                            if result.thinking.is_empty() {
+                                result.thinking.push(ThinkingBlock::default());
+                            }
+                            result.thinking[0].text.push_str(text);
+                            on_delta(Delta::Thinking(text));
+                        }
                         continue;
                     }
                     if let Some(text) = part["text"].as_str() {
                         result.content.push_str(text);
-                        on_delta(text);
+                        on_delta(Delta::Text(text));
                     }
                 }
             }
@@ -1282,6 +1491,7 @@ mod tests {
             max_tokens: 100,
             temperature: None,
             tools: vec![],
+            thinking: false,
         }
     }
 
@@ -1298,7 +1508,7 @@ mod tests {
         .await;
         let p = manager().build(ProviderType::Anthropic, Some("k".into()), Some(&url)).unwrap();
         let mut chunks = Vec::new();
-        let r = p.stream_chat(request(), &mut |t| chunks.push(t.to_string())).await.unwrap();
+        let r = p.stream_chat(request(), &mut |d| if let Delta::Text(t) = d { chunks.push(t.to_string()) }).await.unwrap();
         assert_eq!(r.content, "¡Hola mundo!");
         assert_eq!(chunks.len(), 2);
         let u = r.usage.unwrap();
@@ -1466,7 +1676,7 @@ mod tests {
         assert_eq!(a["content"][1]["source"]["media_type"], "image/png");
         assert_eq!(a["content"][1]["source"]["data"], "AAA");
         let req = ChatRequest { messages: vec![m.clone()], ..request() };
-        let o = OpenAiCompatProvider::messages_json(&req);
+        let o = OpenAiCompatProvider::messages_json(&req, true);
         let user = o.iter().find(|v| v["role"] == "user").unwrap();
         assert_eq!(user["content"][0]["text"], "mira");
         assert_eq!(user["content"][1]["image_url"]["url"], "data:image/png;base64,AAA");
@@ -1549,6 +1759,69 @@ mod tests {
     }
 
     #[test]
+    fn claude_thinking_by_version() {
+        assert_eq!(claude_version("claude-opus-4-5-20251101"), Some((4, 5)));
+        assert_eq!(claude_version("claude-sonnet-4-20250514"), Some((4, 0)));
+        assert_eq!(claude_version("anthropic/claude-opus-5-5"), Some((5, 5)));
+        assert_eq!(anthropic_thinking("claude-opus-5-5"), AnthropicThinking::Adaptive);
+        assert_eq!(anthropic_thinking("claude-opus-4-6"), AnthropicThinking::Adaptive);
+        assert_eq!(anthropic_thinking("claude-haiku-4-5"), AnthropicThinking::Budget);
+        assert_eq!(anthropic_thinking("claude-3-7-sonnet-latest"), AnthropicThinking::Budget);
+        assert_eq!(anthropic_thinking("claude-3-5-haiku-latest"), AnthropicThinking::None);
+        assert_eq!(anthropic_thinking("claude-fable-5-2"), AnthropicThinking::Adaptive);
+        assert!(anthropic_no_sampling("claude-opus-4-7") && !anthropic_no_sampling("claude-sonnet-4-6"));
+    }
+
+    #[tokio::test]
+    async fn anthropic_thinking_request_and_stream() {
+        let (url, body) = mock_sse_capture(concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Pienso\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"SIG\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hecho\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .await;
+        let p = manager().build(ProviderType::Anthropic, Some("k".into()), Some(&url)).unwrap();
+        let req = ChatRequest { model: "claude-opus-4-7".into(), thinking: true, temperature: Some(0.5), ..request() };
+        let mut thought = String::new();
+        let r = p.stream_chat(req, &mut |d| if let Delta::Thinking(t) = d { thought.push_str(t) }).await.unwrap();
+        let sent: Value = serde_json::from_str(&body.await.unwrap()).unwrap();
+        assert_eq!(sent["thinking"]["type"], "adaptive");
+        assert!(sent.get("temperature").is_none());
+        assert_eq!(thought, "Pienso");
+        assert_eq!(r.content, "Hecho");
+        assert_eq!(r.thinking, vec![ThinkingBlock { text: "Pienso".into(), signature: Some("SIG".into()), redacted: None }]);
+        // Al reenviarlo, el bloque firmado va antes del texto.
+        let m = ChatMessage { role: Role::Assistant, blocks: vec![Block::Thinking(r.thinking[0].clone()), Block::Text("Hecho".into())] };
+        let a = AnthropicProvider::message_json(&m);
+        assert_eq!(a["content"][0]["type"], "thinking");
+        assert_eq!(a["content"][0]["signature"], "SIG");
+    }
+
+    #[test]
+    fn document_formats() {
+        let m = ChatMessage {
+            role: Role::User,
+            blocks: vec![Block::Text("resume".into()), Block::Document { media_type: "application/pdf".into(), data: "AAA".into(), name: "a.pdf".into() }],
+        };
+        let a = AnthropicProvider::message_json(&m);
+        assert_eq!(a["content"][1]["type"], "document");
+        let req = ChatRequest { messages: vec![m.clone()], ..request() };
+        let o = OpenAiCompatProvider::messages_json(&req, true);
+        let user = o.iter().find(|v| v["role"] == "user").unwrap();
+        assert_eq!(user["content"][1]["type"], "file");
+        // Sin soporte de PDF: va como texto, avisando de que no se pudo leer.
+        let o = OpenAiCompatProvider::messages_json(&req, false);
+        let user = o.iter().find(|v| v["role"] == "user").unwrap();
+        assert!(user["content"].as_str().unwrap().contains("a.pdf"));
+        let g = GoogleProvider::content_json(&m);
+        assert_eq!(g["parts"][1]["inline_data"]["mime_type"], "application/pdf");
+    }
+
+    #[test]
     fn tool_history_formats() {
         let call = ToolCall { id: "c1".into(), name: "t".into(), input: json!({"a": 1}), extra: None };
         let result = ToolResult { tool_call_id: "c1".into(), name: "t".into(), content: "ok".into(), is_error: false, change: None };
@@ -1556,7 +1829,7 @@ mod tests {
         req.messages.push(ChatMessage { role: Role::Assistant, blocks: vec![Block::Text("voy".into()), Block::ToolUse(call)] });
         req.messages.push(ChatMessage { role: Role::User, blocks: vec![Block::ToolResult(result)] });
 
-        let oa = OpenAiCompatProvider::messages_json(&req);
+        let oa = OpenAiCompatProvider::messages_json(&req, true);
         let roles: Vec<&str> = oa.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, vec!["system", "user", "assistant", "tool"]);
         assert_eq!(oa[2]["tool_calls"][0]["function"]["arguments"], "{\"a\":1}");

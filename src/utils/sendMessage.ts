@@ -43,6 +43,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   const store = useAppStore.getState()
   const convMode = store.conversations.find((c) => c.id === cid)?.mode ?? opts.mode ?? (store.currentView === 'code' ? 'code' : 'chat')
   const plan = convMode === 'code' && store.planMode
+  const thinking = store.thinkingEnabled
   // Al editar o regenerar, la conversación se corta en ese mensaje.
   if (opts.replaceFrom) {
     const list = store.messages[cid] ?? []
@@ -62,10 +63,12 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   // Burbuja del asistente que recibe el texto ahora mismo (null entre rondas de herramientas).
   let current: string | null = placeholderId
   let text = ''
+  let thought = ''
   const ensurePlaceholder = () => {
     if (current) return current
     current = `streaming-${Date.now()}`
     text = ''
+    thought = ''
     st().addMessage(cid, { id: current, conversationId: cid, role: 'assistant', content: '', createdAt: Date.now() })
     st().setStreaming(true, current)
     return current
@@ -83,12 +86,12 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   const flush = () => {
     if (frame) cancelAnimationFrame(frame)
     frame = 0
-    if (current) st().updateMessage(cid, current, { content: text })
+    if (current) st().updateMessage(cid, current, thought ? { content: text, thinking: { blocks: [{ text: thought }], ms: 0 } } : { content: text })
   }
 
   await streamMessage(
     cid,
-    { content, attachments, replaceFrom: opts.replaceFrom, plan },
+    { content, attachments, replaceFrom: opts.replaceFrom, plan, thinking },
     {
       onUser: (saved) => {
         st().updateMessage(cid, tempUserId, saved)
@@ -97,6 +100,11 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       onChunk: (chunk) => {
         ensurePlaceholder()
         text += chunk
+        if (!frame) frame = requestAnimationFrame(flush)
+      },
+      onThinking: (chunk) => {
+        ensurePlaceholder()
+        thought += chunk
         if (!frame) frame = requestAnimationFrame(flush)
       },
       onStep: (saved) => {

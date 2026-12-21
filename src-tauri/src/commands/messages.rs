@@ -1,7 +1,7 @@
-use crate::commands::conversations::{row_to_message, Message, StoredAttachment, MESSAGE_COLUMNS};
+use crate::commands::conversations::{row_to_message, Message, MessageThinking, StoredAttachment, MESSAGE_COLUMNS};
 use crate::commands::settings::{self, Settings};
 use crate::pricing::{self, Price};
-use crate::providers::{Block, ChatMessage, ChatRequest, ChatResult, Role, ToolCall, ToolResult};
+use crate::providers::{Block, ChatMessage, ChatRequest, ChatResult, Delta, Role, ToolCall, ToolResult};
 use crate::tools::{skills, PermissionMode, ToolRoute, ToolSet};
 use crate::AppState;
 use chrono::Utc;
@@ -33,6 +33,9 @@ pub struct SendMessagePayload {
     /// Modo plan (Kairos Code): investigar y proponer un plan sin cambiar nada.
     #[serde(default)]
     pub plan: bool,
+    /// Pensamiento extendido (solo tiene efecto en los modelos que lo admiten).
+    #[serde(default)]
+    pub thinking: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +54,8 @@ enum StreamEvent {
     /// El mensaje del usuario ya está guardado.
     User { message: Message },
     Content { content: String },
+    /// Trozo del razonamiento (pensamiento extendido).
+    Thinking { content: String },
     /// Mensaje intermedio del asistente que pide usar herramientas (ya guardado).
     Step { message: Message },
     /// Se va a ejecutar una herramienta.
@@ -156,7 +161,16 @@ async fn prepare(
     .await
     .map_err(|e| e.to_string())?;
     let history: Vec<Message> = rows.iter().rev().filter_map(|r| row_to_message(r).ok()).collect();
-    let messages = build_history(&history);
+    let mut messages = build_history(&history);
+    // Proyecto del chat: instrucciones y archivos de conocimiento.
+    let mut system = system;
+    if let Some(ctx) = crate::commands::projects::context_for(state.db.pool(), conversation_id).await {
+        system = Some(match system.filter(|s| !s.trim().is_empty()) {
+            Some(s) => format!("{}\n\n{s}", ctx.system),
+            None => ctx.system,
+        });
+        crate::commands::projects::prepend_blocks(&mut messages, ctx.blocks);
+    }
 
     let set_title = title.filter(|t| !t.trim().is_empty()).is_none().then(|| make_title(&message.content));
 
@@ -169,6 +183,7 @@ async fn prepare(
                 max_tokens: MAX_TOKENS,
                 temperature: None,
                 tools: vec![],
+                thinking: message.thinking,
             },
             provider_id,
             set_title,
@@ -214,7 +229,8 @@ fn build_history(history: &[Message]) -> Vec<ChatMessage> {
                 }
             }
             "assistant" => {
-                let mut blocks = Vec::new();
+                let mut blocks: Vec<Block> =
+                    m.thinking.iter().flat_map(|t| t.blocks.iter().cloned().map(Block::Thinking)).collect();
                 if !m.content.trim().is_empty() {
                     blocks.push(Block::Text(m.content.clone()));
                 }
@@ -251,7 +267,7 @@ fn build_history(history: &[Message]) -> Vec<ChatMessage> {
     // Debe empezar por un mensaje del usuario que no sea un resultado de herramienta.
     while let Some(first) = out.first() {
         let starts_ok =
-            first.role == Role::User && first.blocks.iter().all(|b| matches!(b, Block::Text(_) | Block::Image { .. }));
+            first.role == Role::User && first.blocks.iter().all(|b| matches!(b, Block::Text(_) | Block::Image { .. } | Block::Document { .. }));
         if starts_ok {
             break;
         }
@@ -274,6 +290,9 @@ fn attachment_block(att: &StoredAttachment) -> Block {
         Block::Image { media_type: att.mime_type.clone(), data: att.data.clone() }
     } else if att.mime_type.starts_with("text/") || att.mime_type == "application/json" {
         Block::Text(format!("--- Archivo: {} ---\n{}", att.name, decode_text(&att.data)))
+    } else if att.mime_type == "application/pdf" {
+        let data = att.data.split_once("base64,").map(|(_, b)| b).unwrap_or(&att.data);
+        Block::Document { media_type: att.mime_type.clone(), data: data.to_string(), name: att.name.clone() }
     } else {
         Block::Text(format!("[Adjunto no soportado todavía: {}]", att.name))
     }
@@ -312,9 +331,13 @@ async fn insert_message(
     let tokens_json = result.and_then(|r| r.usage.as_ref()).and_then(|u| serde_json::to_string(u).ok());
     let calls_json = tool_calls.filter(|c| !c.is_empty()).and_then(|c| serde_json::to_string(c).ok());
     let results_json = tool_results.filter(|r| !r.is_empty()).and_then(|r| serde_json::to_string(r).ok());
+    let thinking_json = result
+        .filter(|r| !r.thinking.is_empty())
+        .map(|r| MessageThinking { blocks: r.thinking.clone(), ms: r.thinking_ms })
+        .and_then(|t| serde_json::to_string(&t).ok());
     sqlx::query(
-        "INSERT INTO messages (id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, conversation_id, role, content, tokens_json, tool_calls_json, tool_results_json, thinking_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(conversation_id)
@@ -323,6 +346,7 @@ async fn insert_message(
     .bind(&tokens_json)
     .bind(&calls_json)
     .bind(&results_json)
+    .bind(&thinking_json)
     .bind(now)
     .execute(state.db.pool())
     .await
@@ -388,6 +412,7 @@ fn spawn_title(
             max_tokens: 300,
             temperature: None,
             tools: vec![],
+            thinking: false,
         };
         let Ok(result) = provider.stream_chat(request, &mut |_| {}).await else { return };
         let Some(title) = clean_title(&result.content) else { return };
@@ -471,10 +496,26 @@ fn estimate_message(m: &Message) -> u64 {
     for r in m.tool_results.iter().flatten() {
         chars += r.content.len();
     }
+    for t in m.thinking.iter().flat_map(|t| &t.blocks) {
+        chars += t.text.len() + t.signature.as_ref().map_or(0, |s| s.len() / 4);
+    }
     let mut tokens = estimate_tokens(chars);
     for a in m.attachments.iter().flatten() {
         // Una imagen reducida ronda los 1 500 tokens; un archivo de texto, su texto.
-        tokens += if a.is_image() { 1_600 } else { estimate_tokens(a.data.len() * 3 / 4) };
+        tokens += if a.is_image() {
+            1_600
+        } else if a.mime_type == "application/pdf" {
+            // Los proveedores que leen PDF cobran texto + imagen de cada página (~1 800 tokens).
+            use base64::Engine;
+            let pages = base64::engine::general_purpose::STANDARD
+                .decode(a.data.trim())
+                .map(|b| crate::pdf::page_count(&b))
+                .unwrap_or(1)
+                .max(1);
+            pages as u64 * 1_800
+        } else {
+            estimate_tokens(a.data.len() * 3 / 4)
+        };
     }
     tokens + 4
 }
@@ -739,6 +780,7 @@ pub async fn compact_internal(state: &AppState, conversation_id: &str, instructi
         max_tokens: MAX_TOKENS,
         temperature: None,
         tools: vec![],
+            thinking: false,
     };
     let mut result = provider.stream_chat(request, &mut |_| {}).await.map_err(|e| format!("No se pudo compactar: {e}"))?;
     annotate_usage(&mut result, price.as_ref(), 0);
@@ -979,7 +1021,7 @@ fn shrink_output(text: &str, max: usize) -> Option<String> {
 fn last_user_turn(messages: &[ChatMessage]) -> usize {
     messages
         .iter()
-        .rposition(|m| m.role == Role::User && m.blocks.iter().any(|b| matches!(b, Block::Text(_) | Block::Image { .. })))
+        .rposition(|m| m.role == Role::User && m.blocks.iter().any(|b| matches!(b, Block::Text(_) | Block::Image { .. } | Block::Document { .. })))
         .unwrap_or(0)
 }
 
@@ -1255,11 +1297,31 @@ async fn run_turn(
         if round == MAX_TOOL_ROUNDS {
             request.tools.clear(); // última vuelta: obligar a responder con texto
         }
-        let mut on_delta = |text: &str| emit(StreamEvent::Content { content: text.to_string() });
+        // Cuánto tarda en pensar: desde el primer trozo de razonamiento hasta el primero de texto.
+        let started = std::time::Instant::now();
+        let think_span: std::sync::Mutex<(Option<u128>, Option<u128>)> = std::sync::Mutex::new((None, None));
+        let mut on_delta = |d: Delta<'_>| match d {
+            Delta::Text(text) => {
+                let mut span = think_span.lock().unwrap();
+                if span.0.is_some() && span.1.is_none() {
+                    span.1 = Some(started.elapsed().as_millis());
+                }
+                drop(span);
+                emit(StreamEvent::Content { content: text.to_string() })
+            }
+            Delta::Thinking(text) => {
+                think_span.lock().unwrap().0.get_or_insert(started.elapsed().as_millis());
+                emit(StreamEvent::Thinking { content: text.to_string() })
+            }
+        };
         let mut result = tokio::select! {
             r = provider.stream_chat(request.clone(), &mut on_delta) => r.map_err(|e| e.to_string())?,
             _ = cancel.notified() => return Err("Respuesta detenida".into()),
         };
+        let (t0, t1) = *think_span.lock().unwrap();
+        if let Some(t0) = t0 {
+            result.thinking_ms = (t1.unwrap_or_else(|| started.elapsed().as_millis()) - t0) as u64;
+        }
         annotate_usage(&mut result, price.as_ref(), fixed);
         if let Some(limits) = &result.limits {
             state.rate_limits.lock().await.insert(prepared_provider_id.clone(), limits.clone());
@@ -1372,8 +1434,12 @@ async fn run_turn(
 
         request.messages.push(ChatMessage {
             role: Role::Assistant,
-            blocks: std::iter::once(Block::Text(result.content.clone()))
-                .filter(|b| matches!(b, Block::Text(t) if !t.trim().is_empty()))
+            blocks: result
+                .thinking
+                .iter()
+                .cloned()
+                .map(Block::Thinking)
+                .chain(std::iter::once(Block::Text(result.content.clone())).filter(|b| matches!(b, Block::Text(t) if !t.trim().is_empty())))
                 .chain(result.tool_calls.iter().cloned().map(Block::ToolUse))
                 .collect(),
         });
@@ -1531,6 +1597,7 @@ mod tests {
                     .collect()
             }),
             attachments: None,
+            thinking: None,
             created_at: 0,
         }
     }
