@@ -28,6 +28,12 @@ Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde 
   Mantener los saltos de línea y las listas tal cual en la burbuja del usuario.
   · Visto: segunda prueba con prompt detallado, 21-12-2026. · Código: cómo se pinta el texto del usuario en `src/components/chat/ChatArea.tsx`.
 
+- [ ] **La respuesta se para sin error después de una herramienta.**
+  Tras «Listar carpeta» el turno se cerró: sin más herramientas, sin texto final, sin archivos y sin aviso.
+  Kairos debería mostrar que la respuesta quedó incompleta (y ofrecer continuar o reintentar) en vez de quedarse en silencio.
+  Comprobar si el modelo devolvió una respuesta vacía tras la herramienta, y registrar el motivo de fin en el log.
+  · Visto: segunda prueba con prompt detallado, 21-12-2026. · Código: el bucle de herramientas en `run_turn` (`src-tauri/src/commands/messages.rs`).
+
 ## Instrucciones al modelo
 
 - [ ] **Pregunta demasiado en decisiones técnicas que podría tomar solo.**
