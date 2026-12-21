@@ -38,7 +38,12 @@ Fallos y mejoras vistos al probar Kairos en la app real. Cada punto dice dónde 
   Pasa con ⌘/Ctrl+K (la búsqueda fuerza la vista Chat) y con el clic en «Chat» del menú. El trabajo sigue en la
   conversación de código (el modo lo decide la conversación, no la vista), pero la pantalla confunde y el composer
   parece de chat. Mantener la vista de la conversación mientras hay respuesta en curso, y que la búsqueda no cambie de vista.
-  · Visto: vídeo de la segunda prueba, 21-12-2026. · Código: `src/hooks/useShortcuts.ts` (líneas 47 y 90) y `src/components/layout/Sidebar.tsx` (línea 151).
+  · Visto: vídeo de la segunda prueba, 21-12-2026, sin haber pulsado ⌘K ni el botón «Chat».
+  · Descartado en el código: ningún cambio automático durante una respuesta; el atajo de ⌘K exige la tecla modificadora;
+    el evento `quick-ask` se ignora mientras hay respuesta en curso.
+  · Pendiente: la ventana rápida (⌥ Espacio) comparte almacenamiento con la principal. Revisar si su estado (`currentView: chat`)
+    llega a la ventana principal al cambiar de ventana o al reabrirla.
+  · Código: `src/hooks/useShortcuts.ts` (líneas 31–47 y 84–93), `src/components/layout/Sidebar.tsx` (línea 151), `src-tauri/src/commands/window.rs`.
 
 ## Instrucciones al modelo
 
