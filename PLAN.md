@@ -208,3 +208,13 @@ Hecho; falta probarlo en la app real con cada proveedor.
   - Encaje con Kairos Code: los proyectos son del chat y en Code manda el `KAIROS.md` de la carpeta;
     un proyecto puede importar las instrucciones de un `KAIROS.md` (o `CLAUDE.md`/`AGENTS.md`).
 
+## 0.2.1
+
+Fallos vistos al probar la 0.2.0 en la app real (detalle en `cosas a corregir.md`). Falta comprobarlos con un modelo real.
+
+- [x] Respuestas cortadas o vacías: se detectan, se reintentan una vez y se avisa con «Continuar». Límite de salida según el modelo.
+- [x] Una herramienta con argumentos cortados no se ejecuta.
+- [x] Estados separados: pensando, escribiendo (con caracteres), ejecutando y revisando.
+- [x] Volver de Configuración a la vista de la conversación abierta; «Reintentar» tras un envío fallido.
+- [x] Barra inferior en una línea, saltos de línea en los mensajes propios y «Pensar» según OpenRouter.
+- [x] El modelo pregunta solo lo necesario y no promete comprobaciones que no puede hacer.
