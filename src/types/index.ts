@@ -56,6 +56,10 @@ export type ModelCapability =
   | 'streaming'
   | 'system_prompt'
   | 'parallel_tools'
+  | 'reasoning'
+
+/** Motivo por el que una respuesta quedó a medias. */
+export type IncompleteReason = 'length' | 'empty' | 'cut'
 
 export interface ModelPricing {
   inputPerMillion: number

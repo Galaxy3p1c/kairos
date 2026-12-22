@@ -79,7 +79,7 @@ export function PromptTemplates({ current, disabled }: { current: string; disabl
   const remove = (t: PromptTemplate) => save((saved.length ? saved : STARTERS).filter((x) => x !== t))
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="cb-anchor relative flex-shrink-0">
       <button
         type="button"
         disabled={disabled}
@@ -89,11 +89,12 @@ export function PromptTemplates({ current, disabled }: { current: string; disabl
           open && 'bg-surface-elevated text-text'
         )}
         title="Plantillas de prompts"
+        aria-label="Plantillas"
         aria-haspopup="menu"
         aria-expanded={open}
       >
         <BookText className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Plantillas</span>
+        <span className="cb-hide-md">Plantillas</span>
       </button>
 
       {open && (

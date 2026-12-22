@@ -69,7 +69,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
   )
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="cb-anchor relative flex-shrink-0" ref={ref}>
       <button
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated transition-colors"
@@ -77,7 +77,7 @@ export function ContextMeter({ conversationId }: { conversationId?: string | nul
         aria-label={`Contexto: ${usedPct} % usado`}
         title={`Contexto: ${approx}${fmt(used)} de ${fmt(ctx.window)} tokens${ctx.autoCompact ? ` · compacta a los ${fmt(threshold)}` : ''}${ctx.savingMode ? ' · modo ahorro' : ''}`}
       >
-        <span className="relative w-10">
+        <span className="cb-hide-sm relative w-10">
           {bar('h-1.5')}
           {ctx.autoCompact && (
             <span className="absolute -top-0.5 -bottom-0.5 w-px bg-text-muted" style={{ left: `${at}%` }} aria-hidden="true" />

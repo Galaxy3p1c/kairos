@@ -153,10 +153,11 @@ pub fn task_spec() -> ToolSpec {
 pub fn ask_spec() -> ToolSpec {
     spec(
         "ask_user",
-        "Pregunta al usuario y espera su respuesta. Úsala cuando te falte información que solo él sabe \
-         (qué quiere exactamente, datos, nombres, rutas, credenciales, preferencias) o cuando haya varias opciones \
-         razonables y elegir mal haga perder trabajo. No inventes ni supongas esos datos: pregunta. \
-         Haz una sola pregunta clara y, si puedes, ofrece de 2 a 4 opciones cortas (el usuario también puede escribir otra respuesta). \
+        "Pregunta al usuario y espera su respuesta. Úsala solo cuando falte un dato que únicamente él sabe \
+         (qué quiere exactamente, datos, nombres, rutas, credenciales, preferencias) o cuando elegir mal salga caro o sea \
+         difícil de deshacer. No inventes ni supongas esos datos: pregunta. En decisiones técnicas o de diseño con una opción \
+         razonable (framework, estructura, colores), elige la más sencilla, sigue y di qué elegiste. \
+         Haz una sola pregunta clara y ofrece de 2 a 4 opciones cortas cuando existan (el usuario también puede escribir otra respuesta). \
          No la uses para pedir permiso para usar herramientas, para dudas que puedes resolver tú mirando el proyecto o la web, ni al final de una respuesta.",
         json!({
             "type": "object",

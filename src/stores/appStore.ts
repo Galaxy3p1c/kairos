@@ -8,6 +8,7 @@ import type {
   Settings,
   MCPSERVER,
   ToolApprovalRequest,
+  IncompleteReason,
   Artifact,
   Attachment,
 } from '../types'
@@ -33,6 +34,11 @@ interface AppState {
   sidebarOpen: boolean
   sidebarWidth: number
   currentView: AppView
+  /** La última de las vistas de chat o código que se usó (para volver a ella). */
+  lastMainView: 'chat' | 'code'
+  /** Respuestas que llegaron incompletas, por id de mensaje. */
+  incompleteById: Record<string, IncompleteReason>
+  setIncomplete: (id: string, reason: IncompleteReason) => void
   /** Pestaña con la que se abre Configuración. */
   settingsTab: string
   activeConversationId: string | null
@@ -196,6 +202,10 @@ export const useAppStore = create<AppState>()(
       sidebarOpen: true,
       sidebarWidth: 280,
       currentView: 'chat',
+      lastMainView: 'chat',
+      incompleteById: {},
+      setIncomplete: (id, reason) =>
+        set((s) => ({ incompleteById: Object.fromEntries([...Object.entries(s.incompleteById).slice(-49), [id, reason]]) })),
       settingsTab: 'general',
       activeConversationId: null,
       quickWindowOpen: false,
@@ -245,14 +255,19 @@ export const useAppStore = create<AppState>()(
       setSidebarOpen: (open) => set({ sidebarOpen: open }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
       setSidebarWidth: (width) => set({ sidebarWidth: width }),
-      setCurrentView: (view) => set({ currentView: view }),
+      setCurrentView: (view) =>
+        set(view === 'chat' || view === 'code' ? { currentView: view, lastMainView: view } : { currentView: view }),
       openSettings: (tab = 'general') => set({ currentView: 'settings', settingsTab: tab }),
       setActiveConversation: (id) => {
         // Abrir una sesión de código hace de su carpeta el proyecto actual.
         const conv = id ? get().conversations.find((c) => c.id === id) : undefined
-        set(conv?.mode === 'code' && conv.workspace
-          ? { activeConversationId: id, codeProject: conv.workspace }
-          : { activeConversationId: id })
+        // Abrir una conversación deja siempre la vista de su modo.
+        const view = conv ? (conv.mode === 'code' ? 'code' : 'chat') : null
+        set({
+          activeConversationId: id,
+          ...(view ? { currentView: view, lastMainView: view } : {}),
+          ...(conv?.mode === 'code' && conv.workspace ? { codeProject: conv.workspace } : {}),
+        })
       },
       codeProject: null,
       setCodeProject: (path) => set({ codeProject: path }),
@@ -441,6 +456,7 @@ export const useAppStore = create<AppState>()(
         planMode: state.planMode,
         thinkingEnabled: state.thinkingEnabled,
         planMessageIds: state.planMessageIds,
+        incompleteById: state.incompleteById,
       }),
       // Los ajustes guardados de versiones anteriores no traen los campos nuevos.
       merge: (persisted, current) => {

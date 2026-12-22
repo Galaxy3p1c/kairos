@@ -227,11 +227,150 @@ pub struct ThinkingBlock {
     pub redacted: Option<String>,
 }
 
+/// Cómo terminó una respuesta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StopKind {
+    #[default]
+    Normal,
+    /// Se alcanzó el límite de salida (o de contexto).
+    Length,
+    /// El flujo acabó sin ninguna señal de final.
+    Cut,
+}
+
+/// `length`: el proveedor avisó del límite; `terminal`: hubo alguna señal de final.
+fn stop_kind(length: bool, terminal: bool) -> StopKind {
+    if length {
+        StopKind::Length
+    } else if terminal {
+        StopKind::Normal
+    } else {
+        StopKind::Cut
+    }
+}
+
+/// Argumentos de una llamada a herramienta. Devuelve `false` si llegaron cortados o no son un
+/// objeto JSON (una cadena vacía es válida: herramienta sin parámetros).
+fn parse_args(args: &str) -> (Value, bool) {
+    if args.trim().is_empty() {
+        return (json!({}), true);
+    }
+    match serde_json::from_str::<Value>(args) {
+        Ok(v) if v.is_object() => (v, true),
+        Ok(Value::Null) => (json!({}), true),
+        _ => (json!({}), false),
+    }
+}
+
+/// Salida máxima que se pide cuando no se conoce el modelo.
+pub const DEFAULT_MAX_OUTPUT: u32 = 8192;
+/// Salida máxima que se pide como mucho.
+const TOP_MAX_OUTPUT: u32 = 32_000;
+
+/// Lo que admite un modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelLimits {
+    pub max_output: u32,
+    /// Tamaño del contexto, solo si el proveedor lo informa.
+    pub context_length: Option<u64>,
+}
+
+impl Default for ModelLimits {
+    fn default() -> Self {
+        Self { max_output: DEFAULT_MAX_OUTPUT, context_length: None }
+    }
+}
+
+/// Salida máxima que se puede pedir sin que la API responda 400. `catalog_max` es lo que declara
+/// el catálogo de OpenRouter. Ante la duda, 8192.
+pub fn output_limit(kind: ProviderType, model: &str, catalog_max: Option<u64>) -> u32 {
+    let id = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+    match kind {
+        ProviderType::Anthropic => match claude_version(&id) {
+            Some((m, _)) if m >= 4 => TOP_MAX_OUTPUT,
+            Some((3, 7)) => TOP_MAX_OUTPUT,
+            Some(_) => DEFAULT_MAX_OUTPUT,
+            None if ["claude-3-opus", "claude-3-haiku", "claude-3-sonnet"].iter().any(|p| id.starts_with(p)) => 4096,
+            None => DEFAULT_MAX_OUTPUT,
+        },
+        ProviderType::Google if id.starts_with("gemini-2.5") || id.starts_with("gemini-3") => TOP_MAX_OUTPUT,
+        ProviderType::OpenAI => {
+            if id == "gpt-4o-2024-05-13" {
+                4096
+            } else if id.starts_with("gpt-4o") || (id.starts_with("gpt-5") && id.contains("chat")) {
+                16_384
+            } else if ["gpt-5", "gpt-4.1", "o1", "o3", "o4"].iter().any(|p| id.starts_with(p)) {
+                TOP_MAX_OUTPUT
+            } else {
+                DEFAULT_MAX_OUTPUT
+            }
+        }
+        ProviderType::OpenRouter => {
+            catalog_max.filter(|n| *n > 0).map_or(DEFAULT_MAX_OUTPUT, |n| n.min(TOP_MAX_OUTPUT as u64) as u32)
+        }
+        _ => DEFAULT_MAX_OUTPUT,
+    }
+}
+
+/// ¿El error es que no hay saldo para reservar tanta salida (y pedir menos puede servir)?
+fn low_balance(kind: ProviderType, max_tokens: u32, error: &str) -> bool {
+    kind == ProviderType::OpenRouter && max_tokens > DEFAULT_MAX_OUTPUT && error.starts_with("Error HTTP 402")
+}
+
+/// Lo que dice el catálogo de OpenRouter de un modelo.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CatalogEntry {
+    context_length: Option<u64>,
+    max_output: Option<u64>,
+    /// `None` si el catálogo no lista los parámetros admitidos.
+    reasoning: Option<bool>,
+    tools: bool,
+}
+
+fn catalog_entry(m: &Value) -> CatalogEntry {
+    let params: Option<Vec<&str>> = m["supported_parameters"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect());
+    let has = |name: &str| params.as_ref().is_some_and(|p| p.contains(&name));
+    CatalogEntry {
+        context_length: m["context_length"].as_u64(),
+        max_output: m.pointer("/top_provider/max_completion_tokens").and_then(Value::as_u64),
+        reasoning: params.is_some().then(|| has("reasoning") || has("include_reasoning")),
+        tools: has("tools"),
+    }
+}
+
+/// Catálogo de OpenRouter en memoria (dura lo que el proceso), por id de modelo.
+#[derive(Default)]
+pub struct Catalog {
+    entries: RwLock<HashMap<String, CatalogEntry>>,
+    /// La carga perezosa solo se intenta una vez.
+    loaded: tokio::sync::OnceCell<()>,
+}
+
+impl Catalog {
+    fn get(&self, model: &str) -> Option<CatalogEntry> {
+        self.entries.read().get(model).cloned()
+    }
+
+    fn store(&self, body: &Value) {
+        let mut entries = self.entries.write();
+        for m in body["data"].as_array().into_iter().flatten() {
+            if let Some(id) = m["id"].as_str() {
+                entries.insert(id.to_string(), catalog_entry(m));
+            }
+        }
+    }
+}
+
+/// Espera máxima al cargar el catálogo antes de una respuesta.
+const CATALOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Un trozo de la respuesta en streaming.
 #[derive(Debug, Clone, Copy)]
 pub enum Delta<'a> {
     Text(&'a str),
     Thinking(&'a str),
+    /// El modelo está escribiendo los argumentos de una llamada; `args` es lo acumulado.
+    ToolInput { index: usize, name: &'a str, args: &'a str },
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +424,9 @@ pub struct TokenUsage {
     /// Coste en USD: el que informa el proveedor (OpenRouter) o el que calcula Kairos con su tabla de precios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
+    /// De `input + output`, lo gastado en intentos descartados (no ocupa contexto).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub discarded: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -302,6 +444,9 @@ pub struct ChatResult {
     pub thinking: Vec<ThinkingBlock>,
     /// Milisegundos que pasó pensando (lo mide quien llama).
     pub thinking_ms: u64,
+    pub stop: StopKind,
+    /// Ids de las llamadas cuyos argumentos llegaron cortados o no válidos (no se guarda ni se envía).
+    pub invalid_calls: Vec<String>,
 }
 
 /// Un límite (peticiones o tokens) con lo que queda y cuándo se renueva.
@@ -375,6 +520,10 @@ pub type DeltaFn<'a> = &'a mut (dyn for<'d> FnMut(Delta<'d>) + Send);
 pub trait AiProvider: Send + Sync {
     async fn list_models(&self) -> Result<Vec<Model>>;
     async fn stream_chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResult>;
+    /// Salida máxima (y contexto, si se sabe) de un modelo.
+    async fn limits(&self, _model: &str) -> ModelLimits {
+        ModelLimits::default()
+    }
     /// Créditos restantes de la cuenta, si el proveedor lo permite.
     async fn credits(&self) -> Result<Option<Credits>> {
         Ok(None)
@@ -442,9 +591,11 @@ where
 {
     let mut stream = resp.bytes_stream();
     let mut buf = String::new();
+    // Bytes de un carácter partido entre dos trozos.
+    let mut pending = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        buf.push_str(&String::from_utf8_lossy(&chunk));
+        buf.push_str(&decode_utf8_chunk(&mut pending, &chunk));
         if buf.contains('\r') {
             buf = buf.replace("\r\n", "\n");
         }
@@ -457,10 +608,42 @@ where
             }
         }
     }
+    buf.push_str(&String::from_utf8_lossy(&pending));
     if let Some((event, data)) = parse_sse_block(&buf) {
         on_event(event.as_deref(), &data)?;
     }
     Ok(())
+}
+
+/// Decodifica los caracteres completos de `pending` + `chunk`; el último, si está a medias, se
+/// queda en `pending`. Las secuencias no válidas se sustituyen por U+FFFD.
+fn decode_utf8_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
+    pending.extend_from_slice(chunk);
+    let mut out = String::new();
+    let mut done = 0;
+    loop {
+        match std::str::from_utf8(&pending[done..]) {
+            Ok(text) => {
+                out.push_str(text);
+                done = pending.len();
+                break;
+            }
+            Err(e) => {
+                let valid = done + e.valid_up_to();
+                out.push_str(&String::from_utf8_lossy(&pending[done..valid]));
+                done = valid;
+                match e.error_len() {
+                    Some(n) => {
+                        out.push('\u{FFFD}');
+                        done += n;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    pending.drain(..done);
+    out
 }
 
 fn parse_sse_block(block: &str) -> Option<(Option<String>, String)> {
@@ -538,6 +721,10 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl AiProvider for AnthropicProvider {
+    async fn limits(&self, model: &str) -> ModelLimits {
+        ModelLimits { max_output: output_limit(ProviderType::Anthropic, model, None), context_length: None }
+    }
+
     async fn list_models(&self) -> Result<Vec<Model>> {
         let resp = send_checked(self.request(reqwest::Method::GET, "/v1/models?limit=100")).await?;
         let body: Value = resp.json().await?;
@@ -612,6 +799,8 @@ impl AiProvider for AnthropicProvider {
         let mut usage = TokenUsage::default();
         // Bloque tool_use en curso: (id, nombre, JSON parcial)
         let mut current_tool: Option<(String, String, String)> = None;
+        let mut stop_reason: Option<String> = None;
+        let mut stopped = false;
         read_sse(resp, |_event, data| {
             let v: Value = match serde_json::from_str(data) {
                 Ok(v) => v,
@@ -645,6 +834,8 @@ impl AiProvider for AnthropicProvider {
                             block["name"].as_str().unwrap_or_default().to_string(),
                             String::new(),
                         ));
+                        let index = v["index"].as_u64().unwrap_or(0) as usize;
+                        on_delta(Delta::ToolInput { index, name: block["name"].as_str().unwrap_or_default(), args: "" });
                     }
                 }
                 "content_block_delta" => match v.pointer("/delta/type").and_then(Value::as_str) {
@@ -670,17 +861,18 @@ impl AiProvider for AnthropicProvider {
                             (current_tool.as_mut(), v.pointer("/delta/partial_json").and_then(Value::as_str))
                         {
                             tool.2.push_str(part);
+                            let index = v["index"].as_u64().unwrap_or(0) as usize;
+                            on_delta(Delta::ToolInput { index, name: &tool.1, args: &tool.2 });
                         }
                     }
                     _ => {}
                 },
                 "content_block_stop" => {
                     if let Some((id, name, json_str)) = current_tool.take() {
-                        let input = if json_str.trim().is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(&json_str).unwrap_or(json!({}))
-                        };
+                        let (input, valid) = parse_args(&json_str);
+                        if !valid {
+                            result.invalid_calls.push(id.clone());
+                        }
                         result.tool_calls.push(ToolCall { id, name, input, extra: None });
                     }
                 }
@@ -688,8 +880,14 @@ impl AiProvider for AnthropicProvider {
                     if let Some(out) = v.pointer("/usage/output_tokens").and_then(Value::as_u64) {
                         usage.output = out;
                     }
+                    if let Some(reason) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                        stop_reason = Some(reason.to_string());
+                    }
                 }
-                "message_stop" => return Ok(false),
+                "message_stop" => {
+                    stopped = true;
+                    return Ok(false);
+                }
                 "error" => {
                     let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("error desconocido");
                     bail!("Anthropic: {msg}");
@@ -699,6 +897,15 @@ impl AiProvider for AnthropicProvider {
             Ok(true)
         })
         .await?;
+
+        // Una llamada sin cerrar significa que el flujo se cortó a medias.
+        if let Some((id, name, _)) = current_tool.take() {
+            result.invalid_calls.push(id.clone());
+            result.tool_calls.push(ToolCall { id, name, input: json!({}), extra: None });
+        }
+        let length = matches!(stop_reason.as_deref(), Some("max_tokens" | "model_context_window_exceeded"));
+        result.stop = stop_kind(length, stopped || stop_reason.is_some());
+        tracing::info!("Anthropic: fin de la respuesta ({}, {:?})", stop_reason.as_deref().unwrap_or("sin motivo"), result.stop);
 
         usage.total = usage.input + usage.output;
         result.usage = Some(usage);
@@ -785,6 +992,7 @@ pub struct OpenAiCompatProvider {
     base_url: String,
     api_key: Option<String>,
     kind: ProviderType,
+    catalog: Arc<Catalog>,
 }
 
 impl OpenAiCompatProvider {
@@ -804,6 +1012,35 @@ impl OpenAiCompatProvider {
         matches!(self.kind, ProviderType::OpenAI | ProviderType::OpenRouter)
     }
 
+    /// Lo que el catálogo de OpenRouter dice del modelo; lo carga la primera vez que hace falta.
+    /// Si no se puede, la conversación sigue igual.
+    async fn catalog_info(&self, model: &str) -> Option<CatalogEntry> {
+        if self.kind != ProviderType::OpenRouter {
+            return None;
+        }
+        if let Some(entry) = self.catalog.get(model) {
+            return Some(entry);
+        }
+        self.catalog
+            .loaded
+            .get_or_init(|| async {
+                if !self.catalog.entries.read().is_empty() {
+                    return;
+                }
+                let load = async {
+                    let resp = send_checked(self.request(reqwest::Method::GET, "/models")).await?;
+                    Ok::<Value, anyhow::Error>(resp.json().await?)
+                };
+                match tokio::time::timeout(CATALOG_TIMEOUT, load).await {
+                    Ok(Ok(body)) => self.catalog.store(&body),
+                    Ok(Err(e)) => tracing::warn!("No se pudo cargar el catálogo de OpenRouter: {e}"),
+                    Err(_) => tracing::warn!("El catálogo de OpenRouter tardó demasiado en responder"),
+                }
+            })
+            .await;
+        self.catalog.get(model)
+    }
+
     fn messages_json(request: &ChatRequest, reads_pdf: bool) -> Vec<Value> {
         let mut out = Vec::new();
         if let Some(system) = &request.system {
@@ -817,7 +1054,13 @@ impl OpenAiCompatProvider {
                 .filter_map(|b| if let Block::ToolResult(r) = b { Some(r) } else { None })
                 .collect();
             for r in &results {
-                out.push(json!({ "role": "tool", "tool_call_id": r.tool_call_id, "content": r.content }));
+                // Este formato no tiene `is_error`: se dice en el texto.
+                let content = if r.is_error && !r.content.starts_with("Error: ") {
+                    format!("Error: {}", r.content)
+                } else {
+                    r.content.clone()
+                };
+                out.push(json!({ "role": "tool", "tool_call_id": r.tool_call_id, "content": content }));
             }
             let mut text = m.texts();
             if !reads_pdf {
@@ -919,6 +1162,14 @@ impl AiProvider for OpenAiCompatProvider {
         }
     }
 
+    async fn limits(&self, model: &str) -> ModelLimits {
+        let entry = self.catalog_info(model).await;
+        ModelLimits {
+            max_output: output_limit(self.kind, model, entry.as_ref().and_then(|e| e.max_output)),
+            context_length: entry.and_then(|e| e.context_length),
+        }
+    }
+
     async fn credits(&self) -> Result<Option<Credits>> {
         if self.kind != ProviderType::OpenRouter {
             return Ok(None);
@@ -937,6 +1188,10 @@ impl AiProvider for OpenAiCompatProvider {
     async fn list_models(&self) -> Result<Vec<Model>> {
         let resp = send_checked(self.request(reqwest::Method::GET, "/models")).await?;
         let body: Value = resp.json().await?;
+        let openrouter = self.kind == ProviderType::OpenRouter;
+        if openrouter {
+            self.catalog.store(&body);
+        }
         let mut models: Vec<Model> = body["data"]
             .as_array()
             .map(|arr| {
@@ -945,6 +1200,16 @@ impl AiProvider for OpenAiCompatProvider {
                         let id = m["id"].as_str()?;
                         let mut model = Model::new(id, m["name"].as_str());
                         model.context_window = m["context_length"].as_i64();
+                        if openrouter {
+                            let entry = catalog_entry(m);
+                            model.max_output = entry.max_output.map(|n| n as i64);
+                            if entry.reasoning == Some(true) {
+                                model.capabilities.push("reasoning".into());
+                            }
+                            if entry.tools {
+                                model.capabilities.push("tools".into());
+                            }
+                        }
                         Some(model)
                     })
                     .collect()
@@ -980,7 +1245,12 @@ impl AiProvider for OpenAiCompatProvider {
         } else {
             body["max_tokens"] = json!(request.max_tokens);
         }
-        let reasoning = request.thinking && openai_reasons(&request.model);
+        let reasoning = request.thinking
+            && self
+                .catalog_info(&request.model)
+                .await
+                .and_then(|e| e.reasoning)
+                .unwrap_or_else(|| openai_reasons(&request.model));
         if reasoning {
             match self.kind {
                 ProviderType::OpenAI => body["reasoning_effort"] = json!("high"),
@@ -1002,14 +1272,26 @@ impl AiProvider for OpenAiCompatProvider {
                 .collect::<Vec<_>>());
         }
 
-        let resp = send_checked(self.request(reqwest::Method::POST, "/chat/completions").json(&body)).await?;
+        let send = |body: &Value| send_checked(self.request(reqwest::Method::POST, "/chat/completions").json(body));
+        let resp = match send(&body).await {
+            // OpenRouter reserva saldo para toda la salida pedida: con poco saldo, se pide la de siempre.
+            Err(e) if low_balance(self.kind, request.max_tokens, &e.to_string()) => {
+                tracing::info!("Saldo insuficiente para la salida pedida: se reintenta con {DEFAULT_MAX_OUTPUT}");
+                body["max_tokens"] = json!(DEFAULT_MAX_OUTPUT);
+                send(&body).await?
+            }
+            other => other?,
+        };
         let limits = RateLimits::from_headers(resp.headers());
 
         let mut result = ChatResult { limits, ..Default::default() };
         // Llamadas a herramientas por índice: (id, nombre, argumentos parciales)
         let mut calls: Vec<(String, String, String)> = Vec::new();
+        let mut finish_reason: Option<String> = None;
+        let mut done = false;
         read_sse(resp, |_event, data| {
             if data.trim() == "[DONE]" {
+                done = true;
                 return Ok(false);
             }
             let v: Value = match serde_json::from_str(data) {
@@ -1018,6 +1300,9 @@ impl AiProvider for OpenAiCompatProvider {
             };
             if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
                 bail!("{msg}");
+            }
+            if let Some(reason) = v.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+                finish_reason = Some(reason.to_string());
             }
             // Razonamiento visible: OpenRouter (`reasoning`), DeepSeek/vLLM/Ollama (`reasoning_content`).
             let delta = v.pointer("/choices/0/delta");
@@ -1045,6 +1330,7 @@ impl AiProvider for OpenAiCompatProvider {
                         calls.push(Default::default());
                     }
                     let c = &mut calls[idx];
+                    let unnamed = c.1.is_empty();
                     if let Some(id) = d["id"].as_str() {
                         c.0 = id.to_string();
                     }
@@ -1053,6 +1339,14 @@ impl AiProvider for OpenAiCompatProvider {
                     }
                     if let Some(args) = d.pointer("/function/arguments").and_then(Value::as_str) {
                         c.2.push_str(args);
+                    }
+                    if !c.1.is_empty() {
+                        if unnamed {
+                            on_delta(Delta::ToolInput { index: idx, name: &c.1, args: "" });
+                        }
+                        if !c.2.is_empty() {
+                            on_delta(Delta::ToolInput { index: idx, name: &c.1, args: &c.2 });
+                        }
                     }
                 }
             }
@@ -1073,16 +1367,18 @@ impl AiProvider for OpenAiCompatProvider {
         })
         .await?;
 
-        result.tool_calls = calls
-            .into_iter()
-            .filter(|c| !c.1.is_empty())
-            .map(|(id, name, args)| ToolCall {
-                id: if id.is_empty() { format!("call_{}", uuid::Uuid::new_v4().simple()) } else { id },
-                name,
-                input: serde_json::from_str(&args).unwrap_or(json!({})),
-                extra: None,
-            })
-            .collect();
+        let reason = finish_reason.as_deref();
+        result.stop = stop_kind(reason == Some("length"), done || reason.is_some_and(|r| r != "error"));
+        for (id, name, args) in calls.into_iter().filter(|c| !c.1.is_empty()) {
+            let id = if id.is_empty() { format!("call_{}", uuid::Uuid::new_v4().simple()) } else { id };
+            let (input, valid) = parse_args(&args);
+            // Sin argumentos y con la respuesta cortada no se sabe si faltaban: no se ejecuta.
+            if !valid || (args.trim().is_empty() && result.stop != StopKind::Normal) {
+                result.invalid_calls.push(id.clone());
+            }
+            result.tool_calls.push(ToolCall { id, name, input, extra: None });
+        }
+        tracing::info!("Fin de la respuesta ({}, {:?})", reason.unwrap_or("sin motivo"), result.stop);
         Ok(result)
     }
 }
@@ -1130,6 +1426,10 @@ impl GoogleProvider {
 
 #[async_trait]
 impl AiProvider for GoogleProvider {
+    async fn limits(&self, model: &str) -> ModelLimits {
+        ModelLimits { max_output: output_limit(ProviderType::Google, model, None), context_length: None }
+    }
+
     async fn transcribe(&self, wav: &[u8], language: &str) -> Result<String> {
         use base64::Engine;
         let url = format!("{}/models/{}:generateContent", self.base_url, TRANSCRIBE_GEMINI);
@@ -1211,6 +1511,7 @@ impl AiProvider for GoogleProvider {
         let limits = RateLimits::from_headers(resp.headers());
 
         let mut result = ChatResult { limits, ..Default::default() };
+        let mut finish_reason: Option<String> = None;
         read_sse(resp, |_event, data| {
             let v: Value = match serde_json::from_str(data) {
                 Ok(v) => v,
@@ -1250,6 +1551,9 @@ impl AiProvider for GoogleProvider {
                     }
                 }
             }
+            if let Some(reason) = v.pointer("/candidates/0/finishReason").and_then(Value::as_str) {
+                finish_reason = Some(reason.to_string());
+            }
             if let Some(u) = v.get("usageMetadata") {
                 let input = u["promptTokenCount"].as_u64().unwrap_or(0);
                 // El razonamiento (thoughts) se cobra como salida.
@@ -1265,6 +1569,9 @@ impl AiProvider for GoogleProvider {
             Ok(true)
         })
         .await?;
+        let reason = finish_reason.as_deref();
+        result.stop = stop_kind(reason == Some("MAX_TOKENS"), reason.is_some());
+        tracing::info!("Google: fin de la respuesta ({}, {:?})", reason.unwrap_or("sin motivo"), result.stop);
         Ok(result)
     }
 }
@@ -1279,6 +1586,7 @@ pub struct ProviderManager {
     keyring: Arc<KeyringManager>,
     http_client: Client,
     cache: RwLock<HashMap<String, Arc<dyn AiProvider>>>,
+    catalog: Arc<Catalog>,
 }
 
 fn row_to_provider(row: &sqlx::sqlite::SqliteRow) -> Result<Provider> {
@@ -1305,7 +1613,7 @@ impl ProviderManager {
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("cliente HTTP");
-        Self { pool, keyring, http_client, cache: RwLock::new(HashMap::new()) }
+        Self { pool, keyring, http_client, cache: RwLock::new(HashMap::new()), catalog: Default::default() }
     }
 
     /// Construye un proveedor a partir de su configuración (sin guardarlo).
@@ -1332,7 +1640,7 @@ impl ProviderManager {
             ProviderType::Anthropic => Arc::new(AnthropicProvider { client, base_url, api_key: api_key.unwrap() }),
             ProviderType::Google => Arc::new(GoogleProvider { client, base_url, api_key: api_key.unwrap() }),
             ProviderType::OpenAI | ProviderType::OpenRouter | ProviderType::Ollama | ProviderType::Custom => {
-                Arc::new(OpenAiCompatProvider { client, base_url, api_key, kind })
+                Arc::new(OpenAiCompatProvider { client, base_url, api_key, kind, catalog: self.catalog.clone() })
             }
         })
     }
@@ -1877,5 +2185,210 @@ mod tests {
             let json = serde_json::to_string(&ProviderType::parse(t).unwrap()).unwrap();
             assert_eq!(json, format!("\"{t}\""));
         }
+    }
+
+    async fn run(kind: ProviderType, body: &'static str) -> ChatResult {
+        let url = mock_sse_server(body).await;
+        let p = manager().build(kind, Some("k".into()), Some(&url)).unwrap();
+        p.stream_chat(request(), &mut |_| {}).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn finish_reasons() {
+        use ProviderType::{Anthropic, Custom, Google};
+        let cases: [(ProviderType, &'static str, StopKind); 11] = [
+            (Custom, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n", StopKind::Length),
+            // Sin [DONE], el finish_reason basta.
+            (Custom, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\n", StopKind::Normal),
+            (Custom, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n", StopKind::Normal),
+            (Custom, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", StopKind::Cut),
+            (Anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n", StopKind::Length),
+            (Anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n", StopKind::Normal),
+            (Anthropic, "data: {\"type\":\"message_stop\"}\n\n", StopKind::Normal),
+            (Anthropic, "data: {\"type\":\"ping\"}\n\n", StopKind::Cut),
+            (Google, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n\n", StopKind::Length),
+            (Google, "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n", StopKind::Normal),
+            (Google, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}]}\n\n", StopKind::Cut),
+        ];
+        for (kind, body, stop) in cases {
+            assert_eq!(run(kind, body).await.stop, stop, "{body}");
+        }
+    }
+
+    #[test]
+    fn tool_arguments() {
+        assert_eq!(parse_args(""), (json!({}), true));
+        assert_eq!(parse_args("{\"a\":1}"), (json!({"a": 1}), true));
+        assert!(!parse_args("{\"path\":\"a\",\"content\":\"<ht").1);
+        assert!(!parse_args("[1]").1);
+    }
+
+    #[tokio::test]
+    async fn truncated_tool_arguments() {
+        let r = run(ProviderType::Custom, concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        ))
+        .await;
+        assert_eq!((r.invalid_calls, r.stop), (vec!["a".to_string()], StopKind::Length));
+        assert_eq!(r.tool_calls[0].input, json!({}));
+
+        // Anthropic: bloque sin cerrar (flujo cortado).
+        let r = run(ProviderType::Anthropic, concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"write_file\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\n",
+        ))
+        .await;
+        assert_eq!((r.invalid_calls, r.stop), (vec!["t".to_string()], StopKind::Cut));
+        assert_eq!(r.tool_calls.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tool_input_deltas() {
+        let anthropic = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"write_file\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        );
+        let openai = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"t\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n";
+        for (kind, body) in [(ProviderType::Anthropic, anthropic), (ProviderType::Custom, openai)] {
+            let url = mock_sse_server(body).await;
+            let p = manager().build(kind, Some("k".into()), Some(&url)).unwrap();
+            let mut seen = Vec::new();
+            p.stream_chat(request(), &mut |d| {
+                if let Delta::ToolInput { index, name, args } = d {
+                    seen.push((index, name.to_string(), args.to_string()));
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(seen, vec![(1, "write_file".into(), "".into()), (1, "write_file".into(), "{}".into())]);
+        }
+    }
+
+    #[test]
+    fn utf8_split_across_chunks() {
+        let text = "añ€👋 fin";
+        for size in 1..5 {
+            let mut pending = Vec::new();
+            let out: String = text.as_bytes().chunks(size).map(|c| decode_utf8_chunk(&mut pending, c)).collect();
+            assert_eq!(out, text);
+            assert!(pending.is_empty());
+        }
+        let mut pending = Vec::new();
+        assert_eq!(decode_utf8_chunk(&mut pending, b"a\xffb"), "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn output_limits() {
+        use ProviderType::*;
+        let cases = [
+            (Anthropic, "claude-opus-4-5", 32_000),
+            (Anthropic, "claude-sonnet-4-20250514", 32_000),
+            (Anthropic, "claude-3-7-sonnet-latest", 32_000),
+            (Anthropic, "claude-3-5-haiku-latest", 8192),
+            (Anthropic, "claude-3-opus-20240229", 4096),
+            (Anthropic, "claude-3-haiku-20240307", 4096),
+            (Anthropic, "otro", 8192),
+            (Google, "gemini-2.5-pro", 32_000),
+            (Google, "gemini-3-pro", 32_000),
+            (Google, "gemini-1.5-pro", 8192),
+            (OpenAI, "gpt-5-mini", 32_000),
+            (OpenAI, "o3", 32_000),
+            (OpenAI, "gpt-4.1", 32_000),
+            (OpenAI, "gpt-4o-mini", 16_384),
+            (OpenAI, "gpt-3.5-turbo", 8192),
+            (Ollama, "gpt-5", 8192),
+            (Custom, "claude-opus-4-5", 8192),
+            (OpenRouter, "x/y", 8192),
+        ];
+        for (kind, model, limit) in cases {
+            assert_eq!(output_limit(kind, model, None), limit, "{model}");
+        }
+        assert_eq!(output_limit(OpenRouter, "x/y", Some(64_000)), 32_000);
+        assert_eq!(output_limit(OpenRouter, "x/y", Some(4000)), 4000);
+    }
+
+    #[test]
+    fn low_balance_only_lowers_big_requests() {
+        assert!(low_balance(ProviderType::OpenRouter, 32_000, "Error HTTP 402: requires more credits"));
+        assert!(!low_balance(ProviderType::OpenRouter, 8192, "Error HTTP 402: requires more credits"));
+        assert!(!low_balance(ProviderType::OpenRouter, 32_000, "Error HTTP 429: x"));
+        assert!(!low_balance(ProviderType::OpenAI, 32_000, "Error HTTP 402: x"));
+    }
+
+    #[tokio::test]
+    async fn cut_call_without_arguments_is_invalid() {
+        let call = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"t","arguments":""}}]}}]}
+
+"#;
+        let ended = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"t","arguments":""}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"#;
+        for (body, invalid) in [(call, 1), (ended, 0)] {
+            let url = mock_sse_server(body).await;
+            let p = manager().build(ProviderType::OpenAI, Some("k".into()), Some(&url)).unwrap();
+            let r = p.stream_chat(request(), &mut |_| {}).await.unwrap();
+            assert_eq!((r.tool_calls.len(), r.invalid_calls.len()), (1, invalid));
+        }
+    }
+
+    #[test]
+    fn openrouter_catalog() {
+        let catalog = Catalog::default();
+        catalog.store(&json!({ "data": [
+            { "id": "a/b", "context_length": 100000, "supported_parameters": ["include_reasoning", "tools"],
+              "top_provider": { "max_completion_tokens": 64000 } },
+            { "id": "c/d", "supported_parameters": ["temperature"], "top_provider": { "max_completion_tokens": null } },
+            { "id": "e/f" },
+        ]}));
+        let a = catalog.get("a/b").unwrap();
+        assert_eq!(a, CatalogEntry { context_length: Some(100_000), max_output: Some(64_000), reasoning: Some(true), tools: true });
+        let c = catalog.get("c/d").unwrap();
+        assert_eq!((c.reasoning, c.max_output, c.tools), (Some(false), None, false));
+        assert_eq!(catalog.get("e/f").unwrap().reasoning, None);
+    }
+
+    #[tokio::test]
+    async fn openrouter_list_models_and_failed_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut vec![0u8; 65536]).await;
+            let body = r#"{"data":[{"id":"a/b","supported_parameters":["reasoning","tools"],"top_provider":{"max_completion_tokens":5000},"context_length":9000}]}"#;
+            let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let m = manager();
+        let p = m.build(ProviderType::OpenRouter, Some("k".into()), Some(&url)).unwrap();
+        let models = p.list_models().await.unwrap();
+        assert!(models[0].capabilities.iter().any(|c| c == "reasoning") && models[0].capabilities.iter().any(|c| c == "tools"));
+        assert_eq!(models[0].max_output, Some(5000));
+        assert_eq!(p.limits("a/b").await, ModelLimits { max_output: 5000, context_length: Some(9000) });
+        // El servidor ya no responde: un modelo desconocido se queda con el valor prudente.
+        assert_eq!(p.limits("z/z").await, ModelLimits::default());
+
+        // Si la carga falla, no se reintenta.
+        let p = manager().build(ProviderType::OpenRouter, Some("k".into()), Some("http://127.0.0.1:1")).unwrap();
+        assert_eq!(p.limits("a/b").await, ModelLimits::default());
+    }
+
+    #[test]
+    fn openai_marks_tool_errors() {
+        let result = |content: &str, is_error| {
+            Block::ToolResult(ToolResult { tool_call_id: "1".into(), name: "t".into(), content: content.into(), is_error, change: None })
+        };
+        let req = ChatRequest {
+            system: None,
+            messages: vec![ChatMessage { role: Role::User, blocks: vec![result("falló", true), result("Error: ya", true), result("bien", false)] }],
+            ..request()
+        };
+        let out = OpenAiCompatProvider::messages_json(&req, true);
+        let contents: Vec<&str> = out.iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(contents, ["Error: falló", "Error: ya", "bien"]);
     }
 }

@@ -56,21 +56,21 @@ export function ModelPicker({ providerId, modelId, disabled }: Props) {
   }, [disabled])
 
   return (
-    <div ref={ref} className="relative min-w-0">
+    <div ref={ref} className="cb-anchor relative min-w-[5rem]">
       <button
         type="button"
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          'flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated hover:text-text transition-colors min-w-0',
+          'flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated hover:text-text transition-colors min-w-0 max-w-full',
           open && 'bg-surface-elevated text-text'
         )}
-        title="Cambiar de modelo"
+        title={modelId ? `${prettyModel(modelId)}${current ? ` · ${current.name}` : ''} — cambiar de modelo` : 'Cambiar de modelo'}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
         <Sparkles className="h-3.5 w-3.5 text-accent flex-shrink-0" />
-        <span className="truncate max-w-[220px]">
+        <span className="truncate min-w-0 max-w-[260px]">
           {modelId ? prettyModel(modelId) : 'Elegir modelo'}
           {current && <span className="text-text-muted/70"> · {current.name}</span>}
         </span>

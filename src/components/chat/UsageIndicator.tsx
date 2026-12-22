@@ -247,7 +247,7 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
     value = pct(current.rateLimits.tokens ?? current.rateLimits.inputTokens)
     scope = 'restante por minuto'
   } else if (data) {
-    label = `${formatTokens(data.tokensMonth)} este mes`
+    label = formatTokens(data.tokensMonth)
   }
 
   // Saldo de la cuenta (solo OpenRouter lo informa con una API key).
@@ -261,23 +261,33 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
   const balancePct = credits?.limit && credits.remaining != null ? credits.remaining / credits.limit : null
   const billingUrl = BILLING_URLS[current?.providerType ?? '']
 
+  // Con poco ancho se ocultan textos: el título del botón lo dice todo.
+  const summary = [
+    'Uso y límites',
+    value != null ? `${Math.round(value * 100)} % ${scope}` : label && `${label} este mes`,
+    data?.conversation && data.conversation.cost > 0
+      ? `${formatCost(data.conversation.cost)} este chat`
+      : data && data.costMonth > 0 ? `${formatCost(data.costMonth)} este mes` : '',
+    balance != null ? `$${balance.toFixed(2)} de saldo` : '',
+  ].filter(Boolean).join(' · ')
+
   const saveLimit = () => {
     const n = Math.max(0, Math.round(Number(limitInput.replace(/[^\d]/g, '')) || 0))
     if (n !== (settings.monthlyTokenLimit ?? 0)) updateSettings({ monthlyTokenLimit: n })
   }
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="cb-anchor relative flex-shrink-0" ref={ref}>
       <button
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-3 px-2 py-1 rounded-md hover:bg-surface-elevated transition-colors"
+        className="flex items-center gap-2 px-2 py-1 rounded-md whitespace-nowrap hover:bg-surface-elevated transition-colors"
         aria-expanded={open}
         aria-label="Uso y límites"
-        title="Uso y límites"
+        title={summary}
       >
         {value != null ? (
           <span className="flex items-center gap-2">
-            <span className="w-20 h-2 rounded-full bg-border-input overflow-hidden">
+            <span className="cb-hide-md w-20 h-2 rounded-full bg-border-input overflow-hidden">
               <span
                 className={cn('block h-full rounded-full transition-all duration-500',
                   value < 0.1 ? 'bg-danger' : value < 0.3 ? 'bg-warning' : 'bg-accent')}
@@ -285,26 +295,26 @@ export function UsageIndicator({ conversationId, providerId }: { conversationId?
               />
             </span>
             <span className={cn('font-medium tabular-nums', tone(value))}>{Math.round(value * 100)}%</span>
-            <span className="text-text-muted">{scope}</span>
+            <span className="cb-hide-lg text-text-muted">{scope}</span>
           </span>
         ) : (
-          label && <span className="text-text-muted">{label}</span>
+          label && <span className="text-text-muted">{label}<span className="cb-hide-md"> este mes</span></span>
         )}
         {data?.conversation && data.conversation.cost > 0 ? (
-          <span className="flex items-center gap-1 border-l border-border pl-3" title="Lo que lleva gastado esta conversación (precios públicos de la API)">
+          <span className="cb-hide-sm flex items-center gap-1 border-l border-border pl-2" title="Lo que lleva gastado esta conversación (precios públicos de la API)">
             <span className="font-medium tabular-nums text-text">{formatCost(data.conversation.cost)}</span>
-            <span className="text-text-muted">este chat</span>
+            <span className="cb-hide-lg text-text-muted">este chat</span>
           </span>
         ) : data && data.costMonth > 0 ? (
-          <span className="flex items-center gap-1 border-l border-border pl-3">
+          <span className="cb-hide-sm flex items-center gap-1 border-l border-border pl-2">
             <span className="font-medium tabular-nums text-text">{formatCost(data.costMonth)}</span>
-            <span className="text-text-muted">este mes</span>
+            <span className="cb-hide-lg text-text-muted">este mes</span>
           </span>
         ) : null}
         {balance != null && (
-          <span className="flex items-center gap-1 border-l border-border pl-3">
+          <span className="flex items-center gap-1 border-l border-border pl-2">
             <span className={cn('font-medium tabular-nums', tone(balancePct ?? 1))}>${balance.toFixed(2)}</span>
-            <span className="text-text-muted">saldo</span>
+            <span className="cb-hide-sm text-text-muted">saldo</span>
           </span>
         )}
       </button>

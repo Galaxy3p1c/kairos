@@ -640,3 +640,25 @@ body.quick-window { overflow: hidden; background: transparent; }
 @keyframes context-grow { from { opacity: 0; transform: scale(0.85); } to { opacity: 1; transform: none; } }
 @keyframes context-item { from { opacity: 0; translate: -4px 0; } to { opacity: 1; translate: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .context-menu, .context-menu-item { animation: none; } }
+
+/* Barra inferior del redactor: una sola línea; según su ancho se ocultan los textos secundarios. */
+.composer-bar { position: relative; container: composer-bar / inline-size; }
+.composer-bar > * { white-space: nowrap; }
+@container composer-bar (max-width: 899px) {
+  .cb-hide-lg { display: none; }
+}
+/* En Kairos Code hay dos botones más (proyecto y plan): se quedan en icono antes. */
+@container composer-bar (max-width: 899px) {
+  .composer-bar[data-code='true'] .cb-hide-md { display: none; }
+}
+@container composer-bar (max-width: 679px) {
+  .cb-hide-md { display: none; }
+  /* Los desplegables se anclan a la barra para que no se salgan por los lados. */
+  .cb-anchor { position: static; }
+}
+@container composer-bar (max-width: 559px) {
+  .cb-hide-sm { display: none; }
+}
+
+/* Mensajes propios: en las listas con líneas en blanco, el número no se queda en una línea aparte. */
+.user-text li > p:first-child { display: inline; }

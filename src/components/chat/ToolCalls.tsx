@@ -95,7 +95,12 @@ export function ToolCallCard({ call, result, status }: { call: ToolCall; result?
             </span>
           )}
           {change?.reverted && <span className="text-xs text-text-muted">deshecho</span>}
-          {status === 'running' && <Loader2 className="h-4 w-4 animate-spin text-accent" />}
+          {status === 'running' && (
+            <>
+              <span className="text-xs text-text-muted">Ejecutando…</span>
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
+            </>
+          )}
           {status === 'approval' && <span className="text-xs text-warning">Esperando permiso</span>}
           {status === 'done' && <Check className="h-4 w-4 text-success" />}
           {status === 'error' && <X className="h-4 w-4 text-danger" />}

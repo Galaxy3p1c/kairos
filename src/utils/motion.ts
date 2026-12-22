@@ -17,9 +17,10 @@ export function useScramble(text: string, duration = 420, from?: string): string
 
   useEffect(() => {
     if (text === prev.current) return
+    // `prev` cambia al terminar: si la animación se interrumpe, la siguiente la completa.
     const from = prev.current
-    prev.current = text
     if (prefersReducedMotion()) {
+      prev.current = text
       setShown(text)
       return
     }
@@ -39,6 +40,7 @@ export function useScramble(text: string, duration = 420, from?: string): string
       }
       setShown(t >= 1 ? text : out)
       if (t < 1) frame = requestAnimationFrame(tick)
+      else prev.current = text
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)

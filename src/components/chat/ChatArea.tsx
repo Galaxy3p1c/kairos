@@ -14,13 +14,16 @@ import { CodeBlock } from './CodeBlock'
 import { ArtifactViewer } from './ArtifactViewer'
 import { ToolCallCard, ToolApprovalCard } from './ToolCalls'
 import { ThinkingIndicator, Reasoning } from './Thinking'
+import { ToolInputStatus } from './ToolInputStatus'
+import { useToolInputStore } from '../../stores/toolInputStore'
+import { preserveLineBreaks } from '../../utils/lineBreaks'
 import { QuestionCard } from './QuestionCard'
 import { TaskList, tasksFromCall, type Task } from './TaskList'
 import { CopyIcon } from '../ui/MorphIcons'
 import { RollingNumber } from '../ui/RollingNumber'
 import { UserAvatar } from '../profile/UserAvatar'
 import { KairosMark } from '../brand/Logo'
-import type { MessageThinking, StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
+import type { IncompleteReason, MessageThinking, StoredAttachment, TokenUsage, ToolCall, ToolResult } from '../../types'
 
 interface MessageProps {
   message: {
@@ -92,6 +95,8 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
   const isTool = message.role === 'tool'
   const { toolApproval, runningToolIds } = useAppStore()
   const userName = useAppStore((s) => s.settings.userName?.trim())
+  // Solo interesa si hay argumentos en camino; el contador lo pinta ToolInputStatus.
+  const preparing = useToolInputStore((s) => !!isStreaming && s.input?.conversationId === message.conversationId)
   const hasText = message.content.trim().length > 0
   const thoughtText = message.thinking?.blocks.map((b) => b.text).filter((t) => t.trim()).join('\n\n') ?? ''
   // update_tasks no se pinta como herramienta: se ve como la lista de tareas.
@@ -163,7 +168,7 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
         )}
 
         {thoughtText && !isUser && (
-          <Reasoning text={thoughtText} ms={message.thinking?.ms ?? 0} live={!!isStreaming && !hasText && !hasCalls} />
+          <Reasoning text={thoughtText} ms={message.thinking?.ms ?? 0} live={!!isStreaming && !hasText && !hasCalls && !preparing} />
         )}
 
         {editing ? (
@@ -173,18 +178,18 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
             onSave={(text) => resendFrom(message.id, text)}
           />
         ) : isStreaming && !hasText && !hasCalls && !hasTasks && !questions.length && !thoughtText ? (
-          <ThinkingIndicator label={thinkingLabel} />
+          !preparing && <ThinkingIndicator label={thinkingLabel} />
         ) : (hasText || (isUser && !message.attachments?.length) || (isTool && message.toolResults)) && (
           <div
-            className={cn('prose prose-sm max-w-none', roleColors[message.role], 'rounded-lg p-4 relative')}
+            className={cn('prose prose-sm max-w-none', isUser && 'user-text', roleColors[message.role], 'rounded-lg p-4 relative')}
             style={{ fontSize: 'var(--chat-font-size, 15px)' }}
           >
             {isTool && message.toolResults ? (
               <ToolResults results={message.toolResults} />
             ) : (
               <>
-                <MarkdownRenderer content={message.content} isStreaming={isStreaming} />
-                {isStreaming && <span className="streaming-cursor" aria-hidden="true" />}
+                <MarkdownRenderer content={isUser ? preserveLineBreaks(message.content) : message.content} isStreaming={isStreaming} />
+                {isStreaming && !preparing && <span className="streaming-cursor" aria-hidden="true" />}
               </>
             )}
           </div>
@@ -209,6 +214,8 @@ export function Message({ message, isStreaming, continued, results = {}, onRegen
             })}
           </div>
         )}
+
+        {preparing && <ToolInputStatus conversationId={message.conversationId} />}
 
         {questions.length > 0 && (
           <div className={cn('space-y-2', (hasText || hasCalls || hasTasks) && 'mt-2')}>
@@ -572,6 +579,20 @@ export function ChatArea() {
     }
     flush()
   }
+  const planMode = useAppStore((s) => s.planMode)
+  const planMessageIds = useAppStore((s) => s.planMessageIds)
+  const incompleteById = useAppStore((s) => s.incompleteById)
+  const pendingHere = useAppStore((s) => s.pendingQuestion?.conversationId === activeConversationId && !!activeConversationId)
+  const lastVisible = visibleMessages[visibleMessages.length - 1]
+  // Respuesta a medias: lo dice el backend, o la última no trae ni texto ni herramientas.
+  const incomplete: IncompleteReason | null =
+    isStreaming || pendingHere || lastVisible?.role !== 'assistant'
+      ? null
+      : incompleteById[lastVisible.id] ??
+        (!lastVisible.content.trim() && !lastVisible.toolCalls?.length ? 'empty' : null)
+  const showPlanReady = !isStreaming && !incomplete && lastVisible?.role === 'assistant' && planMessageIds.includes(lastVisible.id)
+  // Envío fallido: el mensaje del usuario se quedó sin respuesta.
+  const showRetry = !streamingAnywhere && !pendingHere && lastVisible?.role === 'user' && !lastVisible.id.startsWith('temp-')
   // Pasos que solo actualizaban la lista de tareas (ya pintada más abajo): no dejan fila vacía.
   const isHiddenStep = (m: (typeof visibleMessages)[number], i: number) =>
     m.role === 'assistant' &&
@@ -579,12 +600,8 @@ export function ChatArea() {
     !m.content.trim() &&
     !tasksByMessage[m.id] &&
     !(isStreaming && streamingMessageId === m.id) &&
+    !(incomplete && m.id === lastVisible?.id) &&
     (m.toolCalls ?? []).every((c) => c.name === 'update_tasks')
-  const planMode = useAppStore((s) => s.planMode)
-  const planMessageIds = useAppStore((s) => s.planMessageIds)
-  const lastVisible = visibleMessages[visibleMessages.length - 1]
-  const showPlanReady = !isStreaming && lastVisible?.role === 'assistant' && planMessageIds.includes(lastVisible.id)
-
   const handleCopy = (content: string) => {
     navigator.clipboard.writeText(content)
     // Toast notification handled by useToast
@@ -663,6 +680,19 @@ export function ChatArea() {
 
         {showPlanReady && <PlanReadyCard />}
 
+        {incomplete && !toolApproval && (
+          <IncompleteCard reason={incomplete} conversationId={activeConversationId!} disabled={streamingAnywhere} />
+        )}
+
+        {showRetry && (
+          <div className="ml-[3.75rem] mr-4 animate-in">
+            <Button variant="secondary" size="sm" onClick={() => resendFrom(lastVisible.id)}>
+              <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+              Reintentar
+            </Button>
+          </div>
+        )}
+
         {toolApproval && toolApproval.conversationId === activeConversationId && (
           <ToolApprovalCard request={toolApproval} />
         )}
@@ -713,6 +743,33 @@ function PlanReadyCard() {
       <Button variant="primary" size="sm" onClick={run}>
         <Play className="h-3.5 w-3.5 mr-1.5" />
         Ejecutar plan
+      </Button>
+    </div>
+  )
+}
+
+const INCOMPLETE_REASONS: Record<IncompleteReason, string> = {
+  length: 'Se alcanzó el límite de longitud',
+  cut: 'Se cortó la conexión',
+  empty: 'El modelo no respondió nada',
+}
+
+/** Aviso bajo una respuesta que se quedó a medias. */
+function IncompleteCard({ reason, conversationId, disabled }: { reason: IncompleteReason; conversationId: string; disabled: boolean }) {
+  return (
+    <div className="ml-[3.75rem] mr-4 flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 animate-in" role="region" aria-label="Respuesta incompleta">
+      <div className="mr-auto">
+        <p className="text-sm font-medium text-text">La respuesta quedó incompleta</p>
+        <p className="text-xs text-text-muted">{INCOMPLETE_REASONS[reason]}</p>
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={disabled}
+        onClick={() => sendChatMessage({ content: 'Continúa por donde lo dejaste.', conversationId })}
+      >
+        <Play className="h-3.5 w-3.5 mr-1.5" />
+        Continuar
       </Button>
     </div>
   )

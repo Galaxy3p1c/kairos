@@ -7,9 +7,11 @@ export interface TooltipProps {
   children: ReactNode
   position?: 'top' | 'bottom' | 'left' | 'right'
   delay?: number
+  /** Clases del envoltorio (p. ej. para que se comporte bien dentro de un flex). */
+  className?: string
 }
 
-export function Tooltip({ content, children, position = 'top', delay = 200 }: TooltipProps) {
+export function Tooltip({ content, children, position = 'top', delay = 200, className }: TooltipProps) {
   const [isVisible, setIsVisible] = useState(false)
   const [tooltipPosition, setTooltipPosition] = useState({ top: 0, left: 0 })
   const triggerRef = useRef<HTMLElement>(null)
@@ -102,7 +104,7 @@ export function Tooltip({ content, children, position = 'top', delay = 200 }: To
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
-        className="inline-block"
+        className={cn('inline-block', className)}
       >
         {children}
       </span>

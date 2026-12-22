@@ -32,7 +32,7 @@ import { UsageIndicator } from './UsageIndicator'
 import { ModelPicker } from './ModelPicker'
 import { supportsThinking } from '../../utils/thinking'
 import { PerchedRaven, mascot, mascotTrick } from '../brand/RavenMascot'
-import { useSkills, useProjects } from '../../hooks'
+import { useSkills, useProjects, useModels } from '../../hooks'
 import { useToast } from '../ui/Toast'
 
 interface Attachment {
@@ -510,7 +510,13 @@ export function Composer() {
   const awaitingAnswer = useAppStore((s) => !!s.pendingQuestion && s.pendingQuestion.conversationId === activeConversationId)
   const togglePlan = () => useAppStore.getState().setPlanMode(!useAppStore.getState().planMode)
   const thinkingEnabled = useAppStore((s) => s.thinkingEnabled)
-  const canThink = supportsThinking(provider?.type, modelId)
+  // La capacidad «reasoning» solo la informa OpenRouter: solo ahí, y si el nombre no basta,
+  // se pide la lista (queda en caché y la reutiliza el selector de modelos).
+  const knownThinking = supportsThinking(provider?.type, modelId)
+  const { models: providerModels } = useModels(provider?.id ?? null, {
+    load: provider?.type === 'openrouter' && !!modelId && !knownThinking,
+  })
+  const canThink = knownThinking || !!providerModels.find((m) => m.id === modelId)?.capabilities?.includes('reasoning')
   const { projects: chatProjects } = useProjects()
   const chatProject = conversation?.projectId ? chatProjects.find((p) => p.id === conversation.projectId) : undefined
   const toggleThinking = () => useAppStore.getState().setThinkingEnabled(!thinkingEnabled)
@@ -824,13 +830,13 @@ export function Composer() {
         </div>
 
         {/* Barra inferior: proyecto, proveedor y modelo */}
-        <div className="flex items-center gap-1 mt-2 px-1 text-xs text-text-muted min-h-[28px]">
+        <div data-code={isCode} className="composer-bar flex items-center gap-1 mt-2 px-1 text-xs text-text-muted min-h-[28px]">
           {isCode && (
           <button
             onClick={chooseProject}
             disabled={isStreaming}
             className={cn(
-              'flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated hover:text-text transition-colors max-w-[240px]',
+              'flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-surface-elevated hover:text-text transition-colors min-w-[3.5rem] max-w-[240px]',
               isCode && !workspace && 'text-warning'
             )}
             title={workspace ?? 'Elegir la carpeta del proyecto'}
@@ -840,11 +846,12 @@ export function Composer() {
           </button>
           )}
           {!isCode && chatProject && (
-            <Tooltip content="Proyecto: sus instrucciones y archivos se añaden a esta conversación">
+            <Tooltip className="min-w-[3.5rem]" content="Proyecto: sus instrucciones y archivos se añaden a esta conversación">
               <button
                 type="button"
                 onClick={() => useAppStore.getState().setEditingProject(chatProject.id)}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-accent hover:bg-surface-elevated transition-colors max-w-[180px]"
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-accent hover:bg-surface-elevated transition-colors max-w-full sm:max-w-[180px]"
+                title={chatProject.name}
               >
                 <FolderKanban className="h-3.5 w-3.5 flex-shrink-0" />
                 <span className="truncate">{chatProject.name}</span>
@@ -853,39 +860,42 @@ export function Composer() {
           )}
           <ModelPicker providerId={provider?.id ?? null} modelId={modelId ?? null} disabled={isStreaming} />
           {canThink && (
-            <Tooltip content={thinkingEnabled ? 'Pensamiento extendido activado: razona antes de responder (/think)' : 'Pensamiento extendido: más lento, mejor en problemas difíciles (/think)'}>
+            <Tooltip className="flex-shrink-0" content={thinkingEnabled ? 'Pensamiento extendido activado: razona antes de responder (/think)' : 'Pensamiento extendido: más lento, mejor en problemas difíciles (/think)'}>
               <button
                 type="button"
                 onClick={toggleThinking}
                 aria-pressed={thinkingEnabled}
+                aria-label="Pensar"
                 className={cn(
                   'flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors',
                   thinkingEnabled ? 'bg-accent/15 text-accent' : 'hover:bg-surface-elevated hover:text-text'
                 )}
               >
                 <Brain className="h-3.5 w-3.5" />
-                <span>Pensar</span>
+                <span className="cb-hide-md">Pensar</span>
               </button>
             </Tooltip>
           )}
           <PromptTemplates current={content} disabled={isStreaming} />
           {isCode && (
-            <Tooltip content={planMode ? 'Modo plan: propone un plan sin cambiar nada (Mayús+Tab para salir)' : 'Modo plan: primero un plan, luego los cambios (Mayús+Tab)'}>
+            <Tooltip className="flex-shrink-0" content={planMode ? 'Modo plan: propone un plan sin cambiar nada (Mayús+Tab para salir)' : 'Modo plan: primero un plan, luego los cambios (Mayús+Tab)'}>
               <button
                 type="button"
                 onClick={togglePlan}
                 aria-pressed={planMode}
+                aria-label="Plan"
                 className={cn(
                   'flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors',
                   planMode ? 'bg-accent/15 text-accent' : 'hover:bg-surface-elevated hover:text-text'
                 )}
               >
                 <ClipboardList className="h-3.5 w-3.5" />
-                <span>Plan</span>
+                {/* Activo, el nombre se ve siempre que quepa: cambia lo que hará el siguiente mensaje. */}
+                <span className={planMode ? 'cb-hide-sm' : 'cb-hide-md'}>Plan</span>
               </button>
             </Tooltip>
           )}
-          <span className="ml-auto" />
+          <span className="ml-auto" aria-hidden="true" />
           <ContextMeter conversationId={activeConversationId} />
           <UsageIndicator conversationId={activeConversationId} providerId={provider?.id} />
         </div>

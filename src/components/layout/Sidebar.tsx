@@ -3,6 +3,7 @@ import { Search, Plus, ChevronDown, ChevronRight, MessageSquare, Settings, Archi
 import { togglePin, renameConversation, removeConversation, exportMarkdown, printConversation } from '../../utils/conversationActions'
 import { cn, formatRelativeTime } from '../../utils/helpers'
 import { Button, Input } from '../ui'
+import { returnView } from '../../utils/navigation'
 import { useAppStore } from '../../stores/appStore'
 import { useConversations, useSettings, useProjects } from '../../hooks'
 import { setConversationProject } from '../../utils/tauri'
@@ -41,7 +42,9 @@ export function Sidebar() {
     archived: false,
   })
 
-  const mode = currentView === 'code' ? 'code' : 'chat'
+  // En Skills y Conectores se listan las conversaciones de la vista a la que se volverá.
+  const backView = useAppStore(returnView)
+  const mode = currentView === 'chat' || currentView === 'code' ? currentView : backView
   const q = searchQuery.toLowerCase()
   const filteredConversations = conversations.filter((c) =>
     (c.mode ?? 'chat') === mode &&

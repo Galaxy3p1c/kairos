@@ -1,7 +1,10 @@
 use crate::commands::conversations::{row_to_message, Message, MessageThinking, StoredAttachment, MESSAGE_COLUMNS};
 use crate::commands::settings::{self, Settings};
 use crate::pricing::{self, Price};
-use crate::providers::{Block, ChatMessage, ChatRequest, ChatResult, Delta, Role, ToolCall, ToolResult};
+use crate::providers::{
+    Block, ChatMessage, ChatRequest, ChatResult, Delta, ModelLimits, Role, StopKind, TokenUsage, ToolCall, ToolResult,
+    DEFAULT_MAX_OUTPUT,
+};
 use crate::tools::{skills, PermissionMode, ToolRoute, ToolSet};
 use crate::AppState;
 use chrono::Utc;
@@ -15,7 +18,8 @@ use uuid::Uuid;
 
 /// Cuántos mensajes anteriores se envían como contexto.
 const HISTORY_LIMIT: i64 = 60;
-const MAX_TOKENS: u32 = 8192;
+/// Salida máxima de la compactación (las respuestas usan la del modelo).
+const MAX_TOKENS: u32 = DEFAULT_MAX_OUTPUT;
 /// Rondas máximas de herramientas por respuesta.
 const MAX_TOOL_ROUNDS: usize = 25;
 /// Modo ahorro: caracteres máximos de cada resultado de herramienta que se envían al modelo
@@ -76,11 +80,18 @@ enum StreamEvent {
     Question { request_id: String, tool_call_id: String },
     /// Resultados de una ronda de herramientas (ya guardados).
     Tool { message: Message },
+    /// El modelo está escribiendo los argumentos de una llamada (p. ej. el contenido de un archivo).
+    ToolInput { name: String, chars: usize, path: Option<String> },
     /// Autocompact: se está resumiendo la conversación antes de enviar.
     Compacting,
     /// Resumen guardado (va antes del mensaje del usuario).
     Compacted { message: Message },
-    Done { message: Message },
+    /// `incomplete`: «length», «empty» o «cut» si la respuesta no está entera.
+    Done {
+        message: Message,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        incomplete: Option<&'static str>,
+    },
     Error { error: String },
 }
 
@@ -180,6 +191,7 @@ async fn prepare(
                 model,
                 system,
                 messages,
+                // Se ajusta al modelo antes de enviar.
                 max_tokens: MAX_TOKENS,
                 temperature: None,
                 tools: vec![],
@@ -445,19 +457,38 @@ fn clean_title(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// Instrucciones del modo Kairos Code.
-const CODE_PROMPT: &str = "Eres Kairos Code, un agente de programación que trabaja directamente en el proyecto del usuario.\n\
+/// Instrucciones del modo Kairos Code. En modo plan se omite todo lo que habla de cambiar archivos.
+fn code_prompt(plan: bool) -> String {
+    let changes = if plan {
+        ""
+    } else {
+        "- Haz cambios pequeños y concretos, respetando el estilo existente. Los archivos se crean y se cambian solo con \
+write_file y edit_file, nunca con run_command (nada de cat, echo, heredocs, tee ni sed -i). Para cambiar parte de un archivo \
+usa edit_file; write_file sirve para crear un archivo o reescribirlo entero. Si write_file falla, lee el error y corrige la llamada.\n\
+- Archivos largos (más de unas 400 líneas): escríbelos por partes (write_file con la primera y edit_file para ampliarlo).\n\
+- Verifica tu trabajo con las pruebas, el compilador o el linter del proyecto.\n"
+    };
+    let ending = if plan {
+        ""
+    } else {
+        "\n- Al terminar, resume en pocas líneas qué cambiaste, qué comprobaste de verdad (y cómo) y qué quedó sin comprobar."
+    };
+    format!(
+        "Eres Kairos Code, un agente de programación que trabaja directamente en el proyecto del usuario.\n\
 - Explora solo lo que la petición necesita. Tienes abajo la estructura del proyecto: no la vuelvas a listar. \
 Localiza el código con search_files y lee solo los archivos (o los trozos, con offset y limit) que vayas a usar o cambiar.\n\
 - Lo que ya leíste en esta conversación sigue valiendo: no vuelvas a leer un archivo salvo que haya cambiado desde entonces \
 o necesites un trozo que no tienes (por ejemplo, el texto exacto para edit_file).\n\
-- Si te falta información que solo el usuario sabe o la petición es ambigua, pregunta con ask_user antes de hacer cambios; no supongas requisitos, nombres ni datos.\n\
+- Pregunta con ask_user (con 2 a 4 opciones si las hay) solo si falta un dato que únicamente el usuario sabe o si equivocarte \
+saldría caro o sería difícil de deshacer. En decisiones técnicas o de diseño con una opción razonable (framework, estructura, \
+colores), elige la más sencilla, sigue y di qué elegiste. No inventes requisitos, nombres ni datos.\n\
 - Si la petición tiene 3 o más pasos, después de entenderla llama a update_tasks con la lista de tareas y ve actualizándola \
 (una en curso a la vez). No escribas además la lista en el texto.\n\
-- Haz cambios pequeños y concretos: edit_file para modificar archivos existentes y write_file solo para archivos nuevos; respeta el estilo existente. \
-Verifica tu trabajo con las pruebas, el compilador o el linter del proyecto.\n\
-- No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) sin que el usuario lo pida expresamente.\n\
-- Al terminar, resume en pocas líneas qué cambiaste y cómo lo comprobaste.";
+{changes}\
+- No ejecutes comandos destructivos (rm -rf, git reset --hard, git push --force) sin que el usuario lo pida expresamente.\
+{ending}"
+    )
+}
 
 /// Instrucciones del modo plan (Kairos Code).
 const PLAN_PROMPT: &str = "MODO PLAN: el usuario quiere ver un plan antes de que cambies nada. \
@@ -465,14 +496,17 @@ No modifiques archivos (no tienes edit_file ni write_file) y usa run_command sol
 1) Investiga lo justo para entender la petición. Si te falta algo que solo el usuario sabe, pregúntaselo con ask_user (no lo supongas). \
 2) Llama a update_tasks con los pasos del plan, todos como «pending». \
 3) Responde con el plan: qué vas a cambiar y en qué archivos, decisiones y riesgos, y cómo lo comprobarás. Breve y concreto, sin repetir la lista de tareas paso a paso. \
+En las comprobaciones pon solo las que puedas hacer con tus herramientas y con comandos que existan en el proyecto (no tienes navegador), \
+y aparte lo que el usuario tendrá que probar a mano. \
 Termina ahí: el usuario lo aprobará o te pedirá cambios.";
 
 /// Para que no se invente las cosas (con y sin la herramienta de preguntar).
 const HONESTY: &str = "No inventes: si no sabes algo o no estás seguro, dilo claramente en vez de suponerlo, \
 y si te falta información que solo el usuario sabe, pregúntasela.";
 const HONESTY_ASK: &str = "No inventes: si no sabes algo o no estás seguro, dilo claramente en vez de suponerlo. \
-Si te falta información que solo el usuario sabe (qué quiere exactamente, datos, nombres, preferencias) o la petición es ambigua, \
-pregúntale con ask_user antes de seguir, en lugar de dar por buena una suposición.";
+Pregunta con ask_user solo cuando falte un dato que únicamente el usuario sabe (datos, nombres, preferencias, qué quiere exactamente) \
+o cuando una mala elección salga cara o sea difícil de deshacer, y ofrece de 2 a 4 opciones si las hay. \
+En decisiones técnicas o de diseño con una opción razonable, elige la más sencilla, sigue y di qué elegiste.";
 
 /// Entradas máximas del árbol del proyecto que se pone en las instrucciones.
 const TREE_ENTRIES: usize = 250;
@@ -651,14 +685,14 @@ pub async fn context_usage(state: &AppState, conversation_id: &str) -> Result<Co
 
     // Última respuesta con uso medido (el resumen no cuenta: su uso es el de la llamada que resumió).
     let measured = history.iter().enumerate().rev().find_map(|(i, m)| {
-        let u = m.tokens.as_ref().filter(|u| m.role == "assistant" && u.input > 0)?;
+        let u = m.tokens.as_ref().filter(|u| m.role == "assistant" && u.input > 0 && u.input + u.output > u.discarded)?;
         Some((i, u.clone()))
     });
     let (used, fixed, estimated) = match measured {
         Some((i, u)) => {
             let after: u64 = history[i + 1..].iter().map(estimate_message).sum();
             let fixed = if u.fixed > 0 { u.fixed } else { fixed_now };
-            (u.input + u.output + after, fixed, false)
+            (u.input + u.output - u.discarded + after, fixed, false)
         }
         None if history.is_empty() => (0, 0, false),
         None => (fixed_now + history.iter().map(estimate_message).sum::<u64>(), fixed_now, true),
@@ -1045,6 +1079,149 @@ fn tools_system_note(settings: &Settings, tools: &ToolSet) -> String {
     note
 }
 
+/// Se añade a la petición (no se guarda) cuando la respuesta llega vacía.
+const EMPTY_NUDGE: &str = "[Aviso de Kairos] Tu última respuesta llegó vacía o cortada. Continúa con la tarea: \
+usa las herramientas si hace falta o responde brevemente.";
+
+/// Por qué la respuesta final no está entera (`None` si está bien).
+fn incomplete_reason(content: &str, stop: StopKind) -> Option<&'static str> {
+    match stop {
+        StopKind::Length => Some("length"),
+        StopKind::Cut => Some("cut"),
+        StopKind::Normal => content.trim().is_empty().then_some("empty"),
+    }
+}
+
+/// Una respuesta vacía y sin herramientas se reintenta una sola vez por turno.
+fn should_retry_empty(result: &ChatResult, retried: bool) -> bool {
+    !retried && result.tool_calls.is_empty() && result.content.trim().is_empty()
+}
+
+/// Suma a la respuesta lo gastado por un intento descartado.
+fn add_discarded(result: &mut ChatResult, previous: TokenUsage) {
+    let spent = previous.input + previous.output;
+    let u = result.usage.get_or_insert_with(Default::default);
+    u.input += previous.input;
+    u.output += previous.output;
+    u.total += previous.total;
+    u.cache_read += previous.cache_read;
+    u.cache_write += previous.cache_write;
+    u.discarded += spent;
+    u.cost = match (u.cost, previous.cost) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    };
+}
+
+/// Resultado de una llamada cuyos argumentos llegaron cortados: no se ejecuta.
+fn invalid_args_result(call: &ToolCall) -> ToolResult {
+    let mut content = "Error: los argumentos de la llamada llegaron cortados o no son válidos. No se hizo nada.".to_string();
+    if call.name == "write_file" {
+        content.push_str(
+            " Escribe el archivo por partes: write_file con la primera parte y después edit_file para ampliarlo. \
+             No uses run_command para escribir archivos.",
+        );
+    }
+    ToolResult { tool_call_id: call.id.clone(), name: call.name.clone(), content, is_error: true, change: None }
+}
+
+/// Tokens aproximados de una petición.
+fn estimate_request(request: &ChatRequest) -> u64 {
+    let mut chars = request.system.as_deref().map_or(0, str::len)
+        + serde_json::to_string(&request.tools).map_or(0, |t| t.len());
+    let mut tokens = 0;
+    for b in request.messages.iter().flat_map(|m| &m.blocks) {
+        match b {
+            Block::Text(t) => chars += t.len(),
+            Block::Image { .. } => tokens += 1_600,
+            Block::Document { data, .. } => {
+                use base64::Engine;
+                let pages = base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map(|b| crate::pdf::page_count(&b))
+                    .unwrap_or(1)
+                    .max(1);
+                tokens += pages as u64 * 1_800;
+            }
+            Block::ToolUse(c) => chars += c.name.len() + c.input.to_string().len(),
+            Block::ToolResult(r) => chars += r.content.len(),
+            Block::Thinking(t) => chars += t.text.len(),
+        }
+    }
+    tokens + estimate_tokens(chars)
+}
+
+/// Salida que se pide: la del modelo, dejando sitio en el contexto para la entrada.
+fn fit_output(limits: ModelLimits, model: &str, input: u64) -> u32 {
+    // El tamaño que informa el proveedor; si no, el estimado, solo cuando se pide más de lo habitual.
+    let (window, floor) = match limits.context_length {
+        Some(w) => (w, 1_024),
+        None if limits.max_output > DEFAULT_MAX_OUTPUT => (context_window(model), DEFAULT_MAX_OUTPUT),
+        None => return limits.max_output,
+    };
+    let room = window.saturating_sub(input + input / 10 + 1_024);
+    room.max(floor as u64).min(limits.max_output as u64) as u32
+}
+
+/// Valor de «path» en un JSON a medio escribir, si ya llegó entero.
+fn partial_path(args: &str) -> Option<String> {
+    let bytes = args.as_bytes();
+    let (mut depth, mut i, mut is_path) = (0i32, 0, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                if i >= bytes.len() {
+                    return None;
+                }
+                let is_key = args[i + 1..].trim_start().starts_with(':');
+                if depth == 1 && is_path && !is_key {
+                    return serde_json::from_str(&args[start..=i]).ok();
+                }
+                is_path = depth == 1 && is_key && &args[start..=i] == "\"path\"";
+            }
+            b':' | b' ' | b'\n' | b'\r' | b'\t' => {}
+            _ => is_path = false,
+        }
+        i += 1;
+    }
+    None
+}
+
+const TOOL_INPUT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+const TOOL_INPUT_CHARS: usize = 400;
+
+/// Frena los avisos de «escribiendo argumentos»: uno al empezar cada llamada y luego cada
+/// 150 ms o 400 caracteres nuevos.
+#[derive(Default)]
+struct ToolInputThrottle {
+    /// Por índice de llamada: último aviso, bytes avisados y ruta ya conocida.
+    calls: std::collections::HashMap<usize, (std::time::Instant, usize, Option<String>)>,
+}
+
+impl ToolInputThrottle {
+    fn update(&mut self, index: usize, name: &str, args: &str, now: std::time::Instant) -> Option<StreamEvent> {
+        let path = match self.calls.get(&index) {
+            Some((at, len, path)) => {
+                if args.len() <= *len || (now.duration_since(*at) < TOOL_INPUT_INTERVAL && args.len() - len < TOOL_INPUT_CHARS) {
+                    return None;
+                }
+                path.clone()
+            }
+            None => None,
+        };
+        let path = path.or_else(|| partial_path(args));
+        self.calls.insert(index, (now, args.len(), path.clone()));
+        Some(StreamEvent::ToolInput { name: name.to_string(), chars: args.chars().count(), path })
+    }
+}
+
 /// Nombre legible de una herramienta para mostrar al usuario.
 fn tool_label(tools: &ToolSet, name: &str) -> String {
     match tools.routes.get(name) {
@@ -1074,7 +1251,10 @@ pub async fn send_message(
 ) -> Result<Message, String> {
     let (prepared, _user) = prepare(&state, &conversation_id, &message).await?;
     let provider = state.providers.get_provider(&prepared.provider_id).await.map_err(|e| e.to_string())?;
-    let result = provider.stream_chat(prepared.request, &mut |_| {}).await.map_err(|e| e.to_string())?;
+    let mut request = prepared.request;
+    let limits = provider.limits(&request.model).await;
+    request.max_tokens = fit_output(limits, &request.model, estimate_request(&request));
+    let result = provider.stream_chat(request, &mut |_| {}).await.map_err(|e| e.to_string())?;
     let msg = insert_message(&state, &conversation_id, "assistant", &result.content, Some(&result), None, None).await?;
     finish(&state, &conversation_id, prepared.set_title).await?;
     Ok(msg)
@@ -1116,7 +1296,7 @@ pub async fn stream_message(
     state.cancels.lock().await.remove(&conversation_id);
 
     match outcome {
-        Ok(msg) => {
+        Ok((msg, incomplete)) => {
             finish(&state, &conversation_id, set_title.clone()).await?;
             // Primera respuesta: el modelo propone un título corto (en segundo plano).
             // En modo ahorro no se hace esa llamada extra: se queda el título del primer mensaje.
@@ -1124,7 +1304,7 @@ pub async fn stream_message(
             if let Some(fallback) = set_title.filter(|_| !saving) {
                 spawn_title(app.clone(), conversation_id.clone(), title_job.0, title_job.1, message.content.clone(), msg.content.clone(), fallback);
             }
-            emit(StreamEvent::Done { message: msg });
+            emit(StreamEvent::Done { message: msg, incomplete });
         }
         Err(error) => {
             finish(&state, &conversation_id, set_title).await?;
@@ -1140,7 +1320,7 @@ async fn run_turn(
     prepared: Prepared,
     emit: &(dyn Fn(StreamEvent) + Sync),
     cancel: &Notify,
-) -> Result<Message, String> {
+) -> Result<(Message, Option<&'static str>), String> {
     let mut settings = settings::load(state).await.unwrap_or_default();
     // Archivos y comandos son cosa de Kairos Code: el chat no trabaja con carpetas
     // (aunque una conversación antigua tuviera una elegida).
@@ -1204,7 +1384,7 @@ async fn run_turn(
             ));
         }
         if is_code {
-            note = format!("{CODE_PROMPT}\n\n{note}");
+            note = format!("{}\n\n{note}", code_prompt(plan));
             if let Some(ws) = &workspace {
                 let tree = crate::tools::builtin::project_tree(std::path::Path::new(ws), TREE_ENTRIES);
                 if !tree.is_empty() {
@@ -1293,25 +1473,46 @@ async fn run_turn(
     // autocompactado, se pliegan los resultados antiguos para poder terminar el trabajo.
     let threshold = autocompact_threshold(effective_window(&request.model, settings.context_limit), &settings);
 
-    for round in 0..=MAX_TOOL_ROUNDS {
-        if round == MAX_TOOL_ROUNDS {
+    let limits = tokio::select! {
+        l = provider.limits(&request.model) => l,
+        _ = cancel.notified() => return Err("Respuesta detenida".into()),
+    };
+    // Contexto medido en la ronda anterior.
+    let mut measured: u64 = 0;
+    // Intento vacío descartado: su gasto se suma a la siguiente respuesta.
+    let mut discarded: Option<TokenUsage> = None;
+    let mut retried = false;
+    let mut round = 0;
+    loop {
+        if round >= MAX_TOOL_ROUNDS {
             request.tools.clear(); // última vuelta: obligar a responder con texto
         }
-        // Cuánto tarda en pensar: desde el primer trozo de razonamiento hasta el primero de texto.
+        request.max_tokens = fit_output(limits, &request.model, estimate_request(&request).max(measured));
+        // Cuánto tarda en pensar: desde el primer trozo de razonamiento hasta el primero de texto
+        // o de argumentos de una herramienta.
         let started = std::time::Instant::now();
         let think_span: std::sync::Mutex<(Option<u128>, Option<u128>)> = std::sync::Mutex::new((None, None));
+        let mut throttle = ToolInputThrottle::default();
+        let end_thinking = || {
+            let mut span = think_span.lock().unwrap();
+            if span.0.is_some() && span.1.is_none() {
+                span.1 = Some(started.elapsed().as_millis());
+            }
+        };
         let mut on_delta = |d: Delta<'_>| match d {
             Delta::Text(text) => {
-                let mut span = think_span.lock().unwrap();
-                if span.0.is_some() && span.1.is_none() {
-                    span.1 = Some(started.elapsed().as_millis());
-                }
-                drop(span);
+                end_thinking();
                 emit(StreamEvent::Content { content: text.to_string() })
             }
             Delta::Thinking(text) => {
                 think_span.lock().unwrap().0.get_or_insert(started.elapsed().as_millis());
                 emit(StreamEvent::Thinking { content: text.to_string() })
+            }
+            Delta::ToolInput { index, name, args } => {
+                end_thinking();
+                if let Some(event) = throttle.update(index, name, args, std::time::Instant::now()) {
+                    emit(event)
+                }
             }
         };
         let mut result = tokio::select! {
@@ -1327,8 +1528,29 @@ async fn run_turn(
             state.rate_limits.lock().await.insert(prepared_provider_id.clone(), limits.clone());
         }
 
+        // Contexto que ocupa de verdad esta ronda (sin contar intentos descartados).
+        let used = result.usage.as_ref().map_or(0, |u| u.input + u.output);
+        measured = used;
+        // Última vuelta: si aun así pide herramientas, no se ejecutan.
+        if round >= MAX_TOOL_ROUNDS {
+            result.tool_calls.clear();
+        }
+
+        if should_retry_empty(&result, retried) {
+            tracing::info!("Respuesta vacía ({:?}): se reintenta una vez", result.stop);
+            retried = true;
+            discarded = result.usage.take();
+            push_merged(&mut request.messages, ChatMessage::text(Role::User, EMPTY_NUDGE));
+            continue;
+        }
+        if let Some(previous) = discarded.take() {
+            add_discarded(&mut result, previous);
+        }
+
         if result.tool_calls.is_empty() {
-            return insert_message(state, conversation_id, "assistant", &result.content, Some(&result), None, None).await;
+            let incomplete = incomplete_reason(&result.content, result.stop);
+            let msg = insert_message(state, conversation_id, "assistant", &result.content, Some(&result), None, None).await?;
+            return Ok((msg, incomplete));
         }
 
         let step = insert_message(
@@ -1345,6 +1567,11 @@ async fn run_turn(
 
         let mut results = Vec::new();
         for call in &result.tool_calls {
+            // Argumentos cortados: ni se pide permiso ni se ejecuta.
+            if result.invalid_calls.contains(&call.id) {
+                results.push(invalid_args_result(call));
+                continue;
+            }
             let Some(route) = tools.routes.get(&call.name) else {
                 results.push(ToolResult {
                     tool_call_id: call.id.clone(),
@@ -1452,7 +1679,6 @@ async fn run_turn(
         }
         request.messages.push(ChatMessage { role: Role::User, blocks: results.into_iter().map(Block::ToolResult).collect() });
 
-        let used = result.usage.as_ref().map_or(0, |u| u.input + u.output);
         if settings.auto_compact && threshold > 0 && used >= threshold {
             // Se conservan enteras las dos últimas rondas de resultados.
             let recent = request
@@ -1467,8 +1693,8 @@ async fn run_turn(
             let n = fold_tool_results(&mut request.messages, recent);
             tracing::info!("Contexto en {used} tokens (límite {threshold}): {n} resultados plegados");
         }
+        round += 1;
     }
-    unreachable!()
 }
 
 /// Respuesta del usuario a una pregunta del modelo (ask_user).
@@ -1719,5 +1945,81 @@ mod tests {
         assert_eq!(until, 2);
         assert_eq!(fold_tool_results(&mut msgs, until), 1);
         assert!(matches!(&msgs[3].blocks[0], Block::ToolResult(r) if r.content == long), "el turno actual queda entero");
+    }
+
+    #[test]
+    fn incomplete_answers() {
+        assert_eq!(incomplete_reason("hola", StopKind::Normal), None);
+        assert_eq!(incomplete_reason(" ", StopKind::Normal), Some("empty"));
+        assert_eq!(incomplete_reason("a", StopKind::Length), Some("length"));
+        assert_eq!(incomplete_reason("", StopKind::Cut), Some("cut"));
+        let blank = ChatResult::default();
+        assert!(should_retry_empty(&blank, false) && !should_retry_empty(&blank, true));
+        assert!(!should_retry_empty(&ChatResult { content: "a".into(), ..Default::default() }, false));
+
+        // El aviso se une al último mensaje del usuario: se mantiene la alternancia.
+        let mut messages = vec![ChatMessage::text(Role::User, "hola")];
+        push_merged(&mut messages, ChatMessage::text(Role::User, EMPTY_NUDGE));
+        assert_eq!((messages.len(), messages[0].blocks.len()), (1, 2));
+    }
+
+    #[test]
+    fn discarded_attempt_is_counted() {
+        let usage = |input, output, cost| TokenUsage { input, output, total: input + output, cost, ..Default::default() };
+        let mut r = ChatResult { usage: Some(usage(110, 20, Some(0.2))), ..Default::default() };
+        add_discarded(&mut r, usage(100, 10, Some(0.1)));
+        let u = r.usage.unwrap();
+        assert_eq!((u.input, u.output, u.total, u.discarded), (210, 30, 240, 110));
+        assert!((u.cost.unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cut_arguments_are_not_executed() {
+        let call = |name: &str| ToolCall { id: "1".into(), name: name.into(), input: serde_json::json!({}), extra: None };
+        let r = invalid_args_result(&call("write_file"));
+        assert!(r.is_error && r.content.contains("edit_file"));
+        assert!(!invalid_args_result(&call("read_file")).content.contains("edit_file"));
+    }
+
+    #[test]
+    fn output_leaves_room_in_context() {
+        let l = |max_output, context_length| ModelLimits { max_output, context_length };
+        assert_eq!(fit_output(l(32_000, None), "claude-opus-4-5", 1_000), 32_000);
+        assert_eq!(fit_output(l(32_000, None), "claude-opus-4-5", 175_000), 8192);
+        assert_eq!(fit_output(l(8192, None), "llama", 100_000), 8192);
+        assert_eq!(fit_output(l(8192, Some(8_000)), "x/y", 3_000), 3_676);
+        assert_eq!(fit_output(l(8192, Some(8_000)), "x/y", 20_000), 1_024);
+    }
+
+    #[test]
+    fn tool_input_events() {
+        assert_eq!(partial_path("{\"path\": \"src/a.ts\", \"content\": \"ho").as_deref(), Some("src/a.ts"));
+        assert_eq!(partial_path("{\"content\":\"\\\"path\\\": x\",\"path\":\"b\"}").as_deref(), Some("b"));
+        assert_eq!(partial_path("{\"path\":\"src/a"), None);
+        assert_eq!(partial_path("{\"o\":{\"path\":\"x\"}"), None);
+        assert_eq!(partial_path("{\"q\":\"path\",\"r\":\"x\""), None);
+
+        let chars = |e: Option<StreamEvent>| e.map(|e| serde_json::to_value(e).unwrap());
+        let mut t = ToolInputThrottle::default();
+        let now = std::time::Instant::now();
+        let first = chars(t.update(0, "write_file", "", now)).unwrap();
+        assert_eq!(first, serde_json::json!({"type": "toolInput", "name": "write_file", "chars": 0, "path": null}));
+        assert!(t.update(0, "write_file", "{\"path\":\"a\"", now).is_none());
+        let later = chars(t.update(0, "write_file", "{\"path\":\"a\"", now + TOOL_INPUT_INTERVAL)).unwrap();
+        assert_eq!(later["path"], "a");
+        let big = format!("{{\"path\":\"a\",\"content\":\"{}", "x".repeat(500));
+        assert!(t.update(0, "write_file", &big, now + TOOL_INPUT_INTERVAL).is_some());
+        assert!(t.update(1, "write_file", "", now + TOOL_INPUT_INTERVAL).is_some());
+    }
+
+    #[test]
+    fn done_event_and_prompts() {
+        let done = |incomplete| {
+            serde_json::to_value(StreamEvent::Done { message: msg("assistant", "a", None, None), incomplete }).unwrap()
+        };
+        assert!(done(None).get("incomplete").is_none());
+        assert_eq!(done(Some("cut"))["incomplete"], "cut");
+        assert!(code_prompt(false).contains("write_file"));
+        assert!(!code_prompt(true).contains("write_file") && !code_prompt(true).contains("qué cambiaste"));
     }
 }

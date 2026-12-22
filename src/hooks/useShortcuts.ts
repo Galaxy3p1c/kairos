@@ -5,6 +5,8 @@ import { queryClient } from '../queryClient'
 import { cancelStream } from '../utils/tauri'
 import { startNewConversation } from '../utils/newConversation'
 import { sendChatMessage } from '../utils/sendMessage'
+import { goBack } from '../utils/navigation'
+import { useToastStore } from '../components/ui/Toast'
 
 const emit = (name: string) => window.dispatchEvent(new Event(name))
 
@@ -44,7 +46,7 @@ export function useShortcuts() {
         startNewConversation({ mode }).then((c) => c && setTimeout(() => emit('kairos:focus-composer'), 50))
       } else if (key === 'k') {
         e.preventDefault()
-        if (!inChat) st.setCurrentView('chat')
+        if (!inChat) goBack()
         if (!st.sidebarOpen) st.setSidebarOpen(true)
         setTimeout(() => emit('kairos:focus-search'), 30)
       } else if (key === '/' && inChat) {
@@ -86,7 +88,18 @@ export function useShortcuts() {
         }),
         listen<string>('quick-ask', ({ payload }) => {
           const st = useAppStore.getState()
-          if (st.isStreaming) return
+          // Ocupado: la cola solo guarda un mensaje (y se podría pisar), así que se avisa
+          // con el texto para que no se pierda, sin sacar al usuario de donde está.
+          if (st.isStreaming) {
+            useToastStore.getState().add({
+              type: 'warning',
+              title: 'No se envió: Kairos está respondiendo',
+              message: payload,
+              duration: 0,
+              action: { label: 'Copiar texto', onClick: () => { navigator.clipboard.writeText(payload).catch(() => {}) } },
+            })
+            return
+          }
           st.setCurrentView('chat')
           sendChatMessage({ content: payload, forceNew: true, mode: 'chat' })
         })

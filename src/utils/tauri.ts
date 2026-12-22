@@ -122,6 +122,7 @@ export type StreamEvent =
   | { type: 'user'; message: Message }
   | { type: 'content'; content: string }
   | { type: 'thinking'; content: string }
+  | { type: 'toolInput'; name: string; chars: number; path: string | null }
   | { type: 'step'; message: Message }
   | { type: 'toolStart'; toolCallId: string }
   | {
@@ -137,7 +138,7 @@ export type StreamEvent =
   | { type: 'tool'; message: Message }
   | { type: 'compacting' }
   | { type: 'compacted'; message: Message }
-  | { type: 'done'; message: Message }
+  | { type: 'done'; message: Message; incomplete?: import('../types').IncompleteReason | null }
   | { type: 'error'; error: string }
 
 /**
@@ -152,13 +153,14 @@ export async function streamMessage(
     onChunk: (chunk: string) => void
     onThinking?: (chunk: string) => void
     onStep?: (message: Message) => void
+    onToolInput?: (input: Extract<StreamEvent, { type: 'toolInput' }>) => void
     onToolStart?: (toolCallId: string) => void
     onToolApproval?: (request: Extract<StreamEvent, { type: 'toolApproval' }>) => void
     onTool?: (message: Message) => void
     onQuestion?: (requestId: string, toolCallId: string) => void
     onCompacting?: () => void
     onCompacted?: (message: Message) => void
-    onDone: (message: Message) => void
+    onDone: (message: Message, incomplete?: import('../types').IncompleteReason | null) => void
     onError: (error: string) => void
   }
 ): Promise<void> {
@@ -169,6 +171,7 @@ export async function streamMessage(
     if (ev.type === 'user') handlers.onUser?.(ev.message)
     else if (ev.type === 'content') handlers.onChunk(ev.content)
     else if (ev.type === 'thinking') handlers.onThinking?.(ev.content)
+    else if (ev.type === 'toolInput') handlers.onToolInput?.(ev)
     else if (ev.type === 'step') handlers.onStep?.(ev.message)
     else if (ev.type === 'toolStart') handlers.onToolStart?.(ev.toolCallId)
     else if (ev.type === 'toolApproval') handlers.onToolApproval?.(ev)
@@ -176,7 +179,7 @@ export async function streamMessage(
     else if (ev.type === 'question') handlers.onQuestion?.(ev.requestId, ev.toolCallId)
     else if (ev.type === 'compacting') handlers.onCompacting?.()
     else if (ev.type === 'compacted') handlers.onCompacted?.(ev.message)
-    else if (ev.type === 'done') { finished = true; handlers.onDone(ev.message) }
+    else if (ev.type === 'done') { finished = true; handlers.onDone(ev.message, ev.incomplete) }
     else if (ev.type === 'error') { finished = true; handlers.onError(ev.error) }
   })
 

@@ -8,6 +8,7 @@ import {
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { CONTEXT_LIMITS, AUTOCOMPACT_TOKENS } from '../hooks/useSettings'
 import { Button, Input, Select, Modal } from '@/components/ui'
+import { goBack, returnView } from '../utils/navigation'
 import { useAppStore } from '@/stores/appStore'
 import { useProviders } from '@/hooks'
 import { useSettings } from '@/hooks'
@@ -29,7 +30,8 @@ const tabs = [
 ]
 
 export function SettingsPage() {
-  const { setCurrentView, settingsTab } = useAppStore()
+  const { settingsTab } = useAppStore()
+  const backView = useAppStore(returnView)
   const { settings, updateSettings } = useSettings()
   const { providers, addProvider, updateProvider, deleteProvider, testConnection, fetchModels } = useProviders()
   const { success, error } = useToast()
@@ -627,9 +629,9 @@ export function SettingsPage() {
           ))}
         </nav>
         <div className="p-4 border-t border-border">
-          <Button variant="ghost" className="w-full justify-start" onClick={() => setCurrentView('chat')}>
+          <Button variant="ghost" className="w-full justify-start whitespace-nowrap !px-2" onClick={goBack}>
             <ChevronRight className="h-4 w-4 mr-2" style={{ transform: 'rotate(180deg)' }} />
-            Volver al chat
+            {backView === 'code' ? 'Volver a Kairos Code' : 'Volver al chat'}
           </Button>
         </div>
       </aside>

@@ -4,6 +4,7 @@ import { queryClient } from '../queryClient'
 import { streamMessage, sendNotification } from './tauri'
 import { startNewConversation } from './newConversation'
 import { mascot } from '../components/brand/RavenMascot'
+import { setToolInput, type ToolInput } from '../stores/toolInputStore'
 import type { Attachment, ConversationMode } from '../types'
 
 export interface SendOptions {
@@ -78,6 +79,15 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
   let compactToast: string | null = null
   // Los trozos se agrupan: el texto se pinta como mucho una vez por fotograma.
   let frame = 0
+  // Igual con el progreso de los argumentos de herramienta.
+  let toolFrame = 0
+  let toolPending: ToolInput | null = null
+  const clearToolInput = () => {
+    if (toolFrame) cancelAnimationFrame(toolFrame)
+    toolFrame = 0
+    toolPending = null
+    setToolInput(null)
+  }
   // La barrita de contexto y el uso se actualizan con cada ronda, no solo al terminar.
   const refreshUsage = () => {
     queryClient.invalidateQueries({ queryKey: ['context'] })
@@ -107,8 +117,17 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
         thought += chunk
         if (!frame) frame = requestAnimationFrame(flush)
       },
+      onToolInput: ({ name, chars, path }) => {
+        ensurePlaceholder()
+        toolPending = { conversationId: cid, name, chars, path }
+        if (!toolFrame) toolFrame = requestAnimationFrame(() => {
+          toolFrame = 0
+          setToolInput(toolPending)
+        })
+      },
       onStep: (saved) => {
         flush()
+        clearToolInput()
         if (current) st().updateMessage(cid, current, saved)
         else st().addMessage(cid, saved)
         current = null
@@ -139,30 +158,37 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       },
       onTool: (saved) => {
         flush()
+        clearToolInput()
         if (saved.toolResults?.some((r) => r.toolCallId === st().pendingQuestion?.toolCallId)) st().setPendingQuestion(null)
         saved.toolResults?.forEach((r) => st().setToolRunning(r.toolCallId, false))
         st().addMessage(cid, saved)
         ensurePlaceholder()
         refreshUsage()
       },
-      onDone: (final) => {
+      onDone: (final, incomplete) => {
         flush()
+        clearToolInput()
+        if (incomplete) st().setIncomplete(final.id, incomplete)
+        // Cortada o vacía: ni plan listo ni celebración.
+        const complete = !incomplete && (!!final.content.trim() || !!final.toolCalls?.length)
         if (current) st().updateMessage(cid, current, final)
         else st().addMessage(cid, final)
         st().setStreaming(false)
-        if (plan) st().addPlanMessage(final.id)
+        if (plan && complete) st().addPlanMessage(final.id)
         queryClient.invalidateQueries({ queryKey: ['conversations'] })
         queryClient.invalidateQueries({ queryKey: ['conversation', cid] })
         queryClient.invalidateQueries({ queryKey: ['usage'] })
         queryClient.invalidateQueries({ queryKey: ['context'] })
         queryClient.invalidateQueries({ queryKey: ['search'] })
-        mascot('happy')
+        if (complete) mascot('happy')
         sendQueued()
         const title = st().conversations.find((c) => c.id === cid)?.title
-        notifyIfAway(title ? `Kairos respondió · ${title}` : 'Kairos respondió', final.content)
+        if (complete) notifyIfAway(title ? `Kairos respondió · ${title}` : 'Kairos respondió', final.content)
+        else notifyIfAway('La respuesta quedó incompleta', title ?? 'Ábrela para continuar')
       },
       onError: (err) => {
         flush()
+        clearToolInput()
         if (compactToast) useToastStore.getState().remove(compactToast)
         if (current) st().removeMessage(cid, current)
         st().setStreaming(false)
@@ -178,6 +204,7 @@ export async function sendChatMessage(opts: SendOptions): Promise<boolean> {
       },
     }
   )
+  clearToolInput()
   return true
 }
 

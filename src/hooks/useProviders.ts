@@ -74,11 +74,12 @@ export function useProviders() {
 }
 
 /** Modelos disponibles de un proveedor ya guardado. */
-export function useModels(providerId: string | null) {
+export function useModels(providerId: string | null, { load = true }: { load?: boolean } = {}) {
   const query = useQuery({
     queryKey: ['models', providerId],
     queryFn: () => fetchModels(providerId!),
-    enabled: !!providerId,
+    // Con `load: false` solo se mira lo que ya está en la caché.
+    enabled: load && !!providerId,
     staleTime: 1000 * 60 * 10,
   })
 
